@@ -107,6 +107,14 @@ def _amount_if_holder(rel: BiologicalRelation) -> BiologicalRelation:
         return rel
 
 
+def amount_if_holder_record(r: dict) -> dict:
+    """The same rule on a Layer 7 record, whose subject type is final only after normalization."""
+    flip = {"upregulates": "has_increased_amount", "downregulates": "has_decreased_amount"}.get(r.get("relation"))
+    if flip and r.get("subject_type") in _HOLDERS:
+        r["relation"] = flip
+    return r
+
+
 def _time_out_of_name(r: dict) -> dict:
     """A time point written with a name moves to the condition: '5 days RTD-1' → RTD-1, condition '5 days'."""
     for side in ("subject_name", "object_name"):
@@ -133,7 +141,9 @@ def _association_if_enrichment(rel: BiologicalRelation) -> BiologicalRelation:
     the model gave for it becomes associates_with, predicted. Activity predicted from expression keeps its
     relation and is marked predicted."""
     why = rel.reasoning or ""
-    if not _ASSOCIATION_ANALYSIS.search(why):
+    grouped = any(re.search(rf"\b(?:module|cluster|gene[- ]set|program)\s+{re.escape(n)}\b", why, re.I)
+                  for n in (rel.subject_name, rel.object_name))     # an edge to a gene module is an association
+    if not (_ASSOCIATION_ANALYSIS.search(why) or grouped):
         return rel.model_copy(update={"evidence": "predicted"}) if _ACTIVITY_PREDICTION.search(why) else rel
     if rel.relation.value.startswith(("associat", "correlat", "genetically_associated")):
         return rel.model_copy(update={"evidence": "predicted"})          # an association, still inferred
