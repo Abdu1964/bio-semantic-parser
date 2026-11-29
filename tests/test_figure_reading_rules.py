@@ -56,6 +56,9 @@ def test_a_disease_or_cell_state_has_more_or_less_it_does_not_regulate():
     assert _amount_if_holder(_typed("DISEASE", "downregulates", why)).relation.value == "has_decreased_amount"
     assert _amount_if_holder(_typed("CELL_TYPE", "upregulates", why)).relation.value == "has_increased_amount"
     assert _amount_if_holder(_typed("SMALL_MOLECULE", "downregulates", why)).relation.value == "downregulates"   # an agent
+    from src.figures.vision.reader import amount_if_holder_record
+    r = amount_if_holder_record({"subject_type": "CELL_TYPE", "relation": "upregulates"})   # typed in Layer 7
+    assert r["relation"] == "has_increased_amount"
 
 
 def test_motif_and_heritability_results_are_predicted_associations():
@@ -65,6 +68,9 @@ def test_motif_and_heritability_results_are_predicted_associations():
     ldsc = _association_if_enrichment(_typed("CELL_TYPE", "associates_with",
         "LDSC heritability for atrial fibrillation is significant in adult atrial cardiomyocytes", "DISEASE"))
     assert ldsc.evidence == "predicted"
+    module = _association_if_enrichment(_typed("MACROMOLECULAR_COMPLEX", "interacts_with",
+        "The network diagram shows a direct edge connecting the module early AD to the protein MAML2"))
+    assert module.relation.value == "associates_with" and module.evidence == "predicted"
     ipa = _association_if_enrichment(_typed("SMALL_MOLECULE", "inhibits",
         "The upstream regulator z-score for TNF is below -2 in the RTD-1 group of panel C"))
     assert ipa.relation.value == "inhibits" and ipa.evidence == "predicted"
