@@ -33,23 +33,7 @@ def _collect_exprs(lines: list[str]):
         yield ' '.join(buf).strip()
 
 
-def _split_top(s: str) -> list[str]:
-    """Top-level parts of an expression body."""
-    parts, depth, buf = [], 0, []
-    for ch in s:
-        if ch == '(':
-            depth += 1
-        elif ch == ')':
-            depth -= 1
-        if ch == ' ' and depth == 0:
-            if buf:
-                parts.append(''.join(buf))
-            buf = []
-        else:
-            buf.append(ch)
-    if buf:
-        parts.append(''.join(buf))
-    return parts
+from pln.bridge.metta_adapter import _split_top_level as _split_top      # top-level parts of an expression body
 
 
 def _parse_result(result: str):
