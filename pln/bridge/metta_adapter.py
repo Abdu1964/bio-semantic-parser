@@ -101,11 +101,30 @@ def _name_slug(text: str) -> str:
 class MeTTaAdapter:
     """Reads Layer 8 MeTTa files from a run directory and yields PeTTaChainer atom strings."""
 
-    def __init__(self, confidence: float = 0.5, default_strength: float = 0.5):
+    def __init__(self, confidence: float = 0.5, default_strength: float = 0.5,
+                 weights: dict | None = None):
         self.confidence       = confidence        # default STV confidence
         self.default_strength = default_strength  # default STV strength
+        self.weights = weights or {}               # 'predicted' / 'cited' → how much of one source such a fact counts
         self.entities: dict[str, dict] = {}       # entity symbol → {'name', 'type'} for display
         self.polarity: dict[str, set] = {}         # atom name → {'+'} stated, {'-'} stated as not holding, or both
+        self.scope: dict[str, dict] = {}           # atom name → {'species'|'tissue'|'condition': set of values}
+
+    def _weight(self, evidence: str, source: str) -> float:
+        """How much of one source a fact counts: less when predicted or cited."""
+        w = 1.0
+        if (evidence or '').strip('"').lower() == 'predicted':
+            w *= self.weights.get('predicted', 1.0)
+        if (source or '').strip('"').lower() == 'cited':
+            w *= self.weights.get('cited', 1.0)
+        return w
+
+    def _note_scope(self, name: str, species, tissue, condition) -> None:
+        sc = self.scope.setdefault(name, {'species': set(), 'tissue': set(), 'condition': set()})
+        for k, v in (('species', species), ('tissue', tissue), ('condition', condition)):
+            v = str(v or '').strip().strip('"').strip()
+            if v and v.lower() not in ('none', 'null', 'unknown', 'not stated'):
+                sc[k].add(v)
 
     def csv_truth(self, run_dir: str | Path) -> dict:
         """(relation, subject ID, object ID, negated) → (strength, default confidence) from the run's Neo4j edge
@@ -240,7 +259,11 @@ class MeTTaAdapter:
             key = (pred.lower(), s_key, o_key, negated)
             if truth and key in truth:
                 strength, confidence = truth[key]
-            self.polarity.setdefault(_make_atom_name(pred, s_key, o_key), set()).add('-' if negated else '+')
+            from pln.scope import discount
+            confidence = discount(confidence, self._weight(m.get('evidence_kind', ''), m.get('evidence_source', '')))
+            name = _make_atom_name(pred, s_key, o_key)
+            self.polarity.setdefault(name, set()).add('-' if negated else '+')
+            self._note_scope(name, m.get('species'), m.get('tissue'), m.get('condition'))
 
             atom = self._make_atom(pred, subj, obj, strength, confidence, id_to_name)
             if atom:
@@ -313,13 +336,17 @@ class MeTTaAdapter:
 
     def db_to_atoms(self, staging_db: str | Path) -> list[str]:
         """Atoms from a staging DB, for runs without MeTTa files."""
+        from pln.scope import discount
         atoms = []
         for r in self._db_rows(staging_db):
             s, c = self._db_stv(r)
+            col = lambda k: r[k] if k in r.keys() else ''
+            c = discount(c, self._weight(col('evidence'), col('source')))
             subj = f"({str(r['subject_type']).lower()} {_name_slug(r['subject_name'])})"
             obj  = f"({str(r['object_type']).lower()} {_name_slug(r['object_name'])})"
             name = _make_atom_name(r["relation"], _name_slug(r["subject_name"]), _name_slug(r["object_name"]))
             self.polarity.setdefault(name, set()).add('-' if self._negated(r) else '+')
+            self._note_scope(name, col('species'), col('tissue'), col('condition'))
             atoms.append(f"(: {name} ({_pascal(r['relation'])} {subj} {obj}) (STV {s:.3f} {c:.3f}))")
         return atoms
 

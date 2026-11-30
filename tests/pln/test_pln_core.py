@@ -11,8 +11,9 @@ from pln.query.nl_to_pln import plan_query, question_forms, suggest_questions
 needs_petta = pytest.mark.skipif(importlib.util.find_spec("pettachainer") is None, reason="PeTTaChainer not installed")
 
 
-def _paper(root, name, doc, facts, nodes):
-    """A run folder like Layer 8 writes: MeTTa edges and nodes, and Neo4j edge CSVs with each fact's score."""
+def _paper(root, name, doc, facts, nodes, meta=None):
+    """A run folder like Layer 8 writes: MeTTa edges and nodes, and Neo4j edge CSVs with each fact's score.
+    meta: information lines given for every fact (species, evidence_kind …)."""
     run = root / name
     (run / "metta" / "disease").mkdir(parents=True)
     (run / "neo4j" / "disease").mkdir(parents=True)
@@ -20,6 +21,7 @@ def _paper(root, name, doc, facts, nodes):
     for rel, s, o, score, *neg in facts:                   # a fifth item True: a negative finding
         t = f"({rel} (disease {s}) (disease {o}))"
         edges += [t, f"(negated {t} {bool(neg and neg[0])})", f"(source {t} {doc})"]
+        edges += [f'({k} {t} "{v}")' for k, v in (meta or {}).items()]
         rows.append(f"{s.replace('_', ':', 1)}|{o.replace('_', ':', 1)}|{rel}|{score}|{str(bool(neg and neg[0])).lower()}")
     (run / "metta" / "disease" / f"edges_disease_{facts[0][0]}_disease.metta").write_text("\n".join(edges) + "\n")
     (run / "neo4j" / "disease" / f"edges_{facts[0][0]}.csv").write_text("\n".join(rows) + "\n")
@@ -162,6 +164,55 @@ def test_negative_findings_answer_and_revise_but_start_no_inference(tmp_path, mo
     mixed = pln.ask("What does hypertension cause?").answers           # P1 says yes, P3 says no
     assert mixed and mixed[0]["contested"] and 0.3 < mixed[0]["strength"] < 0.7
     assert not any("mesh_d3" in a for a in pln.inferred() if "PartOf mesh_d1" in a)
+
+
+def test_organisms_are_compatible_within_a_lineage(monkeypatch):
+    import pln.scope as scope
+    taxa = {"homo sapiens": ("9606", frozenset({"9606", "40674"})), "rattus norvegicus": ("10116", frozenset({"10116", "40674"})),
+            "mammalia": ("40674", frozenset({"40674"}))}
+    monkeypatch.setattr(scope, "_taxon", lambda s: taxa.get(s.lower(), ("", frozenset())))
+    scope.species_compatible.cache_clear()
+    assert not scope.species_compatible("Homo sapiens", "Rattus norvegicus")
+    assert scope.species_compatible("Mammalia", "Homo sapiens")              # broader with narrower
+    assert scope.species_compatible("Homo sapiens", "")                       # not stated
+    assert scope.species_compatible("Homo sapiens", "some unknown name")      # not resolvable: no conflict
+    scope.species_compatible.cache_clear()
+
+
+def test_predicted_and_cited_facts_count_as_less_evidence(tmp_path):
+    f = tmp_path / "edges_x.metta"
+    t1, t2, t3 = "(causes (disease A) (disease B))", "(causes (disease A) (disease C))", "(causes (disease A) (disease D))"
+    f.write_text(f"{t1}\n(evidence_kind {t1} measured)\n(evidence_source {t1} study)\n"
+                 f"{t2}\n(evidence_kind {t2} predicted)\n{t3}\n(evidence_kind {t3} predicted)\n(evidence_source {t3} cited)\n")
+    atoms = MeTTaAdapter(weights={"predicted": 0.5, "cited": 0.5})._parse_file(f)
+    conf = [float(a.rsplit(" ", 1)[1].rstrip(")")) for a in atoms]
+    assert conf[0] == 0.5 and conf[1] < conf[0] and conf[2] < conf[1]       # strength (the score) is unchanged
+    assert all("(STV 0.500" in a for a in atoms)
+
+
+@needs_petta
+def test_rules_do_not_chain_facts_from_different_organisms(tmp_path, monkeypatch):
+    monkeypatch.setenv("ENABLE_PLN", "true")
+    from pln import PLNModule
+    nodes = [("MESH_D1", "Hypertension", ""), ("MESH_D2", "Heart disease", ""), ("MESH_D3", "Heart failure", ""),
+             ("MESH_D4", "Stroke", "")]
+    rat = _paper(tmp_path, "2026-01-01_00-00-00_P1", "P1", [("part_of", "MESH_D1", "MESH_D2", 0.9)], nodes,
+                 {"species": "Rattus norvegicus"})
+    human = _paper(tmp_path, "2026-01-02_00-00-00_P2", "P2", [("part_of", "MESH_D2", "MESH_D3", 0.9)], nodes,
+                   {"species": "Homo sapiens"})
+    unstated = _paper(tmp_path, "2026-01-03_00-00-00_P3", "P3", [("part_of", "MESH_D2", "MESH_D4", 0.9)], nodes)
+    pln = PLNModule.from_env()
+    for p in (rat, human, unstated):
+        pln.load_paper(run_dir=p, staging_db=None)
+    pln._forward.compatible = lambda a, b: a == b                         # no taxonomy lookups in the test
+
+    inferred = pln.inferred()
+    assert not any("(PartOf mesh_d1 mesh_d3)" in a for a in inferred)    # rat fact + human fact: no chain
+    assert any("(PartOf mesh_d1 mesh_d4)" in a for a in inferred)        # no organism stated: chains
+    answers = pln.ask("What is hypertension part of?").answers
+    assert not any(a["inferred"] and a["object"] == "mesh_d3" for a in answers)
+    stated = next(a for a in answers if a["object"] == "mesh_d2")
+    assert stated["species"] == ["Rattus norvegicus"]
 
 
 

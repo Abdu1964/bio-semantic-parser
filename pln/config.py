@@ -19,7 +19,9 @@ class PLNConfig:
     mine_min_coverage:   float = field(default_factory=lambda: float(os.getenv("PLN_MINE_MIN_COVERAGE", "0.01")))  # share of R's facts it explains
     mine_min_lift:       float = field(default_factory=lambda: float(os.getenv("PLN_MINE_MIN_LIFT", "2.0")))  # times above R's base rate
     mine_min_strength:   float = field(default_factory=lambda: float(os.getenv("PLN_MINE_MIN_STRENGTH", "0.1")))  # share of its cases it holds in
-    lib_path:            Path  = field(default_factory=lambda: Path(__file__).resolve().parent / "lib" / "lib_pln.metta")
+    predicted_weight:    float = field(default_factory=lambda: float(os.getenv("PLN_PREDICTED_WEIGHT", "0.5")))  # a predicted fact's source counts as this much of one
+    cited_weight:        float = field(default_factory=lambda: float(os.getenv("PLN_CITED_WEIGHT", "0.5")))  # a cited fact's source counts as this much of one
+    lib_path:           Path  = field(default_factory=lambda: Path(__file__).resolve().parent / "lib" / "lib_pln.metta")
 
     @classmethod
     def from_env(cls) -> "PLNConfig":

@@ -93,7 +93,9 @@ class ForwardChainer:
         self._conclusions: set[str] = set()                   # predicates rules conclude
         self._facts: dict[str, str] = {}
         self.negative: set[str] = set()      # facts papers state only as not holding: answers, never premises
-        self.contested: set[str] = set()     # facts papers both state and deny: truth values revised                      # fact name → statement atom
+        self.contested: set[str] = set()     # facts papers both state and deny: truth values revised
+        self.species: dict[str, set] = {}    # fact name → organisms its papers state it for
+        self.compatible = None               # (species a, species b) → may they be combined; None: always
         self._derived_atoms: list[str] = []
         self._derivations: dict[str, dict] = {}
         self.materialized = False                             # derived once; also when nothing follows
@@ -136,6 +138,15 @@ class ForwardChainer:
     def uses_negative(self, proof: str) -> bool:
         """Whether a proof rests on a negative finding: 'A does not bind B' says nothing about what follows."""
         return bool(self.negative) and bool(self.negative & set(re.findall(r'[A-Za-z0-9_]+', proof)))
+
+    def mixes_species(self, proof: str) -> bool:
+        """Whether a proof combines facts from organisms outside each other's lineage (a rat fact with a human
+        one). A fact with no organism stated, or one stated for several, is no conflict on its own."""
+        if not self.compatible:
+            return False
+        sets = [self.species[t] for t in dict.fromkeys(re.findall(r'[A-Za-z0-9_]+', proof)) if self.species.get(t)]
+        return any(not any(self.compatible(a, b) for a in x for b in y)
+                   for i, x in enumerate(sets) for y in sets[i + 1:])
 
     def load_rules_file(self, rules_path: Path) -> None:
         """Add the file's rules to PeTTaChainer and note each rule's conclusion predicate."""
@@ -238,8 +249,9 @@ class ForwardChainer:
                     continue
                 proof, p, s, o, sv, cv = parsed
                 parts = _proof_parts(proof)
-                if not parts or (p, s, o) in known or s == o or self.uses_negative(proof):
-                   continue
+                if (not parts or (p, s, o) in known or s == o or self.uses_negative(proof)
+                        or self.mixes_species(proof)):
+                    continue
                 key = (p, s, o)
                 if key not in best or cv > best[key][4]:
                     best[key] = (proof, parts, s, o, cv, sv)

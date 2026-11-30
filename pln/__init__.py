@@ -24,6 +24,7 @@ class PLNModule:
         self._sources: list[dict] = []                        # one entry per loaded paper
         self._polarity: dict[str, set] = {}                   # fact name → {'+'} / {'-'} / both (contested)
         self._fact_papers: dict[str, list[str]] = {}          # fact name → papers that state it
+        self._scope: dict[str, dict] = {}                     # fact name → species, tissues, conditions stated for it
         self._backward_found: dict[str, dict] = {}            # triples a rule proved for a question
 
     @classmethod
@@ -44,8 +45,11 @@ class PLNModule:
         from pln.query.reasoner        import PLNReasoner
         from pln.writer.pln_writer     import PLNWriter
 
-        self._adapter  = MeTTaAdapter(confidence=self._cfg.min_confidence)
+        from pln.scope import species_compatible
+        self._adapter  = MeTTaAdapter(confidence=self._cfg.min_confidence,
+                                      weights={'predicted': self._cfg.predicted_weight, 'cited': self._cfg.cited_weight})
         self._forward  = ForwardChainer(self._cfg)
+        self._forward.compatible = species_compatible
         self._resolver = IdentityResolver(self._cfg)
         self._writer   = PLNWriter()
 
@@ -78,7 +82,7 @@ class PLNModule:
         paper = Path(run_dir).name if run_dir else Path(str(staging_db or '')).stem
         self._sources.append({'paper': paper, 'run_dir': str(run_dir or ''), 'files': files,
                               'staging_db': str(staging_db or ''), 'truth_values_from_db': len(truth)})
-        self._adapter.polarity = {}
+        self._adapter.polarity, self._adapter.scope = {}, {}
         if run_dir:
             atoms.extend(self._adapter.load_run_dir(run_dir, truth))
             self._label_map.update(self._adapter.load_labels(run_dir))
@@ -115,6 +119,10 @@ class PLNModule:
                     revised.append(atom)
                 self._polarity[name] |= pol
             self._fact_papers.setdefault(name, []).append(paper)
+            sc = self._scope.setdefault(name, {'species': set(), 'tissue': set(), 'condition': set()})
+            for k, v in self._adapter.scope.get(name, {}).items():
+                sc[k] |= v
+        self._forward.species = {n: sc['species'] for n, sc in self._scope.items() if sc['species']}
         self._original_atoms.extend(new)
         self._forward.load_atoms(new)
         self._forward.negative = {n for n, p in self._polarity.items() if p == {'-'}}    # never a rule's premise
@@ -177,6 +185,14 @@ class PLNModule:
                     found.append(p)
         return found
 
+    def _scope_of(self, proof: str) -> dict:
+        """Species, tissues and conditions of the facts a proof uses: the fact itself, or a rule's premises."""
+        out = {'species': set(), 'tissue': set(), 'condition': set()}
+        for t in set(re.findall(r'[A-Za-z0-9_]+', proof)):
+            for k, v in self._scope.get(t, {}).items():
+                out[k] |= v
+        return {k: sorted(v) for k, v in out.items()}
+
     def add_identity_atoms(self, staging_dbs: list[str | Path]) -> int:
         """Add IdenticalTo atoms from the identity resolver; call after load_paper()."""
         if not self._cfg.enabled:
@@ -202,6 +218,7 @@ class PLNModule:
         result = self._reasoner.ask(question, raw_pln_query, names=names, predicates=predicates)
         for a in result.answers:
             a['papers'] = self._papers_of(a)
+            a.update(self._scope_of(a['proof']))
             if a['inferred']:
                 self._keep_backward(a, question)
             for side in ('subject', 'object'):              # display name and type of the entity symbol
