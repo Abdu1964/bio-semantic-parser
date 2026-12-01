@@ -6,7 +6,7 @@ from src.preextraction.doi_extractor import DOIExtractor
 from src.preextraction.accession_detector import AccessionDetector
 from src.preextraction.ner_tagger import NERTagger
 from src.preextraction.negation_detector import NegationDetector, _extract_entity_clause
-from src.preextraction.preextractor import Preextractor, _merge_entities
+from src.preextraction.preextractor import Preextractor, _resolve_overlaps, _relocalize_to_chunk
 
 
 # DOIExtractor
@@ -298,12 +298,22 @@ class TestNegationDetector:
         assert result["has_negation"] is False
         assert result["negated_entities"] == []
 
+    def test_neg_arc_only_inside_the_clause(self):
+        spacy = pytest.importorskip("spacy")
+        try:
+            nlp = spacy.load("en_core_sci_lg")
+        except OSError:
+            pytest.skip("en_core_sci_lg not installed")
+        span = next(nlp("IL6 was elevated, whereas TNF did not change.").sents)
+        assert NegationDetector._has_neg_arc(span, "TNF did not change.")
+        assert not NegationDetector._has_neg_arc(span, "IL6 was elevated,")
+
     def test_process_clause_caching(self, detector):
         """Same clause should only be classified once (via cache)."""
         call_count = {"n": 0}
         original = detector._is_negated
 
-        def counting_is_negated(clause):
+        def counting_is_negated(clause, neg_arc=False):
             call_count["n"] += 1
             return (False, 0.05)
 
@@ -321,56 +331,104 @@ class TestNegationDetector:
         # _is_negated should only be called once for the shared clause
         assert call_count["n"] == 1
 
+    @pytest.mark.parametrize("probs,neg_arc,expected", [
+        # rows: positive hypothesis, then the negative ones; columns: contradiction, entailment, neutral
+        ([[0.02, 0.90, 0.08], [0.0, 0.01, 0.99], [0.0, 0.01, 0.99]], False, False),  # positive finding
+        ([[0.80, 0.05, 0.15], [0.0, 0.10, 0.90], [0.0, 0.10, 0.90]], True, True),    # contradicts, "not" in clause
+        ([[0.80, 0.05, 0.15], [0.0, 0.30, 0.70], [0.0, 0.10, 0.90]], False, True),   # contradicts, some negative entailment
+        ([[0.80, 0.05, 0.15], [0.0, 0.10, 0.90], [0.0, 0.10, 0.90]], False, False),  # contradiction alone ("loss")
+        ([[0.03, 0.02, 0.95], [0.0, 0.86, 0.14], [0.0, 0.20, 0.80]], False, True),   # entails a negative
+        ([[0.03, 0.02, 0.95], [0.0, 0.30, 0.70], [0.0, 0.40, 0.60]], False, False),  # neither check fires
+    ])
+    def test_is_negated_uses_positive_and_negative_hypotheses(self, detector, probs, neg_arc, expected):
+        import contextlib
+        import src.preextraction.negation_detector as nd
+        seen = {}
+
+        def tokenizer(premises, hypotheses, **kw):
+            seen["hypotheses"] = hypotheses
+            return {}
+
+        detector._tokenizer = tokenizer
+        detector._model = MagicMock()
+        with patch.object(nd, "torch") as fake_torch:
+            fake_torch.no_grad.return_value = contextlib.nullcontext()
+            fake_torch.softmax.return_value = probs
+            is_neg, score = detector._is_negated("Rapamycin did not alter mTOR phosphorylation.", neg_arc=neg_arc)
+        assert seen["hypotheses"][0] == nd._DEFAULT_HYPOTHESIS
+        assert seen["hypotheses"][1:] == list(nd._NEGATIVE_HYPOTHESES)
+        assert is_neg is expected
 
 
-# _merge_entities
 
-class TestMergeEntities:
-    def test_pubtator_entities_take_priority(self):
-        ensemble = [
-            {"text": "BRCA1", "normalized": "brca1", "label": "GENE"},
-            {"text": "insulin", "normalized": "insulin", "label": "CHEMICAL"},
+# _resolve_overlaps / _relocalize_to_chunk
+
+class TestResolveOverlaps:
+    def test_exact_match_keeps_identifier(self):
+        entities = [
+            {"text": "BRCA1", "start": 0, "end": 5, "label": "GENE", "confidence": 1.0},
+            {"text": "BRCA1", "start": 0, "end": 5, "label": "Gene", "confidence": 0.9, "identifier": "672"},
         ]
-        pubtator = [
-            {"text": "BRCA1", "normalized": "brca1", "label": "Gene", "identifier": "672"},
-        ]
-        result = _merge_entities(ensemble, pubtator)
-        # pubtator entity with identifier should be in result
-        pt_hits = [e for e in result if e.get("identifier") == "672"]
-        assert len(pt_hits) == 1
-
-    def test_ensemble_fills_gaps(self):
-        ensemble = [
-            {"text": "BRCA1", "normalized": "brca1", "label": "GENE"},
-            {"text": "insulin", "normalized": "insulin", "label": "CHEMICAL"},
-        ]
-        pubtator = [
-            {"text": "BRCA1", "normalized": "brca1", "label": "Gene", "identifier": "672"},
-        ]
-        result = _merge_entities(ensemble, pubtator)
-        # "insulin" not in pubtator, comes from ensemble
-        gap_fillers = [e for e in result if e["normalized"] == "insulin"]
-        assert len(gap_fillers) == 1
-
-    def test_no_duplicates_from_overlap(self):
-        ensemble = [{"text": "p53", "normalized": "p53", "label": "GENE"}]
-        pubtator = [{"text": "p53", "normalized": "p53", "label": "Gene", "identifier": "7157"}]
-        result = _merge_entities(ensemble, pubtator)
-        hits = [e for e in result if e["normalized"] == "p53"]
-        assert len(hits) == 1
-
-    def test_empty_pubtator_returns_all_ensemble(self):
-        ensemble = [
-            {"text": "BRCA1", "normalized": "brca1"},
-            {"text": "VEGF", "normalized": "vegf"},
-        ]
-        result = _merge_entities(ensemble, [])
-        assert len(result) == 2
-
-    def test_empty_ensemble_returns_all_pubtator(self):
-        pubtator = [{"text": "p53", "normalized": "p53", "identifier": "7157"}]
-        result = _merge_entities([], pubtator)
+        result = _resolve_overlaps(entities)
         assert len(result) == 1
+        assert result[0]["identifier"] == "672"
+
+    def test_non_overlapping_entities_both_kept(self):
+        entities = [
+            {"text": "BRCA1", "start": 0, "end": 5, "confidence": 1.0},
+            {"text": "insulin", "start": 10, "end": 17, "confidence": 0.8},
+        ]
+        result = _resolve_overlaps(entities)
+        assert {e["text"] for e in result} == {"BRCA1", "insulin"}
+
+    def test_partial_overlap_longest_span_wins(self):
+        entities = [
+            {"text": "BRCA1 mutation", "start": 0, "end": 14, "confidence": 1.0},
+            {"text": "BRCA1", "start": 0, "end": 5, "confidence": 0.9},
+        ]
+        result = _resolve_overlaps(entities)
+        assert len(result) == 1
+        assert result[0]["text"] == "BRCA1 mutation"
+
+    def test_partial_overlap_equal_length_confidence_tiebreak(self):
+        entities = [
+            {"text": "BRCA1", "start": 0, "end": 5, "confidence": 0.5},
+            {"text": "RCA1X", "start": 1, "end": 6, "confidence": 0.95},
+        ]
+        result = _resolve_overlaps(entities)
+        assert len(result) == 1
+        assert result[0]["text"] == "RCA1X"
+
+    def test_empty_input_returns_empty(self):
+        assert _resolve_overlaps([]) == []
+
+    def test_entities_missing_offsets_are_dropped(self):
+        entities = [{"text": "p53", "start": -1, "end": -1, "confidence": 1.0}]
+        assert _resolve_overlaps(entities) == []
+
+    def test_exact_tie_uses_source_priority_not_input_order(self):
+        gliner = {"text": "BRCA1", "start": 0, "end": 5, "label": "GENE", "confidence": 0.9, "source": "gliner"}
+        hf     = {"text": "BRCA1", "start": 0, "end": 5, "label": "DISEASE", "confidence": 0.9, "source": "hf_ner"}
+        for entities in ([gliner, hf], [hf, gliner]):
+            result = _resolve_overlaps(entities)
+            assert len(result) == 1
+            assert result[0]["label"] == "GENE"
+            assert result[0]["alt_label"] == "DISEASE"
+            assert result[0]["alt_confidence"] == 0.9
+
+
+class TestRelocalizeToChunk:
+    def test_remaps_offsets_to_chunk_local(self):
+        chunk_text = "The protein BRCA1 interacts with RAD51."
+        entities = [{"text": "BRCA1", "start": 99999, "end": 100004}]
+        result = _relocalize_to_chunk(entities, chunk_text)
+        assert len(result) == 1
+        assert chunk_text[result[0]["start"]:result[0]["end"]] == "BRCA1"
+
+    def test_drops_entities_not_present_in_chunk(self):
+        chunk_text = "The protein BRCA1 interacts with RAD51."
+        entities = [{"text": "not in this chunk", "start": 0, "end": 5}]
+        assert _relocalize_to_chunk(entities, chunk_text) == []
 
 
 

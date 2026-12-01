@@ -3,6 +3,7 @@ import json
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
+from src.postextraction import staging
 
 
 # Legacy / staging path (used by Layer 7 during paper processing)
@@ -24,7 +25,7 @@ def db_path_for_format(fmt: str) -> Path:
 
 def _get_conn() -> sqlite3.Connection:
     import os as _os
-    path = Path(_os.getenv("TRIPLE_STORE_PATH", str(_DB_PATH)))
+    path = Path(staging.path(str(_DB_PATH)))
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path))
     conn.row_factory = sqlite3.Row
@@ -74,7 +75,9 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
                 "subject_source_url", "object_source_url",
                 "subject_synonyms", "object_synonyms",
                 "subject_id_source", "object_id_source",
-                "subject_evidence", "object_evidence"):
+                "subject_evidence", "object_evidence",
+                "provenance",                       # JSON: e.g. the figure a fact was read from
+                "source", "evidence"):              # study or cited; measured or predicted
         if col not in existing_cols:
             conn.execute(f"ALTER TABLE triples ADD COLUMN {col} TEXT")
     # subject/object_needs_review: persisted so re-exports don't lose the resolver's uncertainty flag.
@@ -110,7 +113,7 @@ def deduplicate(record: dict) -> dict:
     # Fix: for PDF papers, always use the SHA256 hash as the canonical source ID.
     # The hash is recoverable from the staging DB filename (set in TRIPLE_STORE_PATH).
     import os as _os, re as _re
-    _staging = _os.getenv("TRIPLE_STORE_PATH", "")
+    _staging = staging.path()
     if _staging:
         _m = _re.search(r'([0-9a-f]{64})', Path(_staging).name)
         if _m:
@@ -162,10 +165,10 @@ def deduplicate(record: dict) -> dict:
              relation,
              object_id, object_name, object_canonical_name, object_source_url, object_synonyms, object_id_source, object_evidence, object_needs_review, object_type,
              negated, confidence, source_papers,
-             species, tissue, condition, effect_size, reasoning,
+             species, tissue, condition, effect_size, reasoning, source, evidence,
              is_contradiction, flagged_for_review, review_reason,
              created_at, updated_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     """, (
         subject_id, record.get("subject_name",""), record.get("subject_canonical_name",""),
         record.get("subject_source_url",""), record.get("subject_synonyms",""), record.get("subject_id_source",""),
@@ -181,7 +184,7 @@ def deduplicate(record: dict) -> dict:
         negated, confidence, json.dumps([doc_id]),
         record.get("species",""), record.get("tissue",""),
         record.get("condition",""), record.get("effect_size",""),
-        record.get("reasoning",""),
+        record.get("reasoning",""), record.get("source") or "study", record.get("evidence") or "measured",
         1 if record.get("is_contradiction") else 0,
         1 if record.get("flagged_for_review") else 0,
         record.get("review_reason",""),
@@ -209,9 +212,9 @@ def commit_staging_to_main(staging_path: str, formats: str = "both") -> dict:
     Returns {"new": int, "updated": int, "total": int}.
     """
     import os as _os
-    main_path = Path(_os.getenv("TRIPLE_STORE_PATH", str(_DB_PATH)))
-    staging = Path(staging_path)
-    if not staging.exists() or staging.resolve() == main_path.resolve():
+    main_path = Path(staging.path(str(_DB_PATH)))
+    stg = Path(staging_path)
+    if not stg.exists() or stg.resolve() == main_path.resolve():
         return {"new": 0, "updated": 0, "total": 0}
 
     main_path.parent.mkdir(parents=True, exist_ok=True)
@@ -219,7 +222,7 @@ def commit_staging_to_main(staging_path: str, formats: str = "both") -> dict:
     main_conn.row_factory = sqlite3.Row
     _ensure_schema(main_conn)
 
-    stg_conn = sqlite3.connect(str(staging))
+    stg_conn = sqlite3.connect(str(stg))
     stg_conn.row_factory = sqlite3.Row
     _ensure_schema(stg_conn)
 
@@ -232,15 +235,13 @@ def commit_staging_to_main(staging_path: str, formats: str = "both") -> dict:
     if formats in ("neo4j", "both"): target_fmts.append("neo4j")
     if formats in ("metta", "both"): target_fmts.append("metta")
 
-    committed = 0
-    updated   = 0
+    new_keys: set = set()                      # a fact counts once, however many stores it went into
     for fmt in target_fmts:
         tgt_path = db_path_for_format(fmt)
         tgt_path.parent.mkdir(parents=True, exist_ok=True)
         tgt = sqlite3.connect(str(tgt_path))
         tgt.row_factory = sqlite3.Row
         _ensure_schema(tgt)
-        fmt_committed = 0
         for row in rows:
             r = dict(row)
             existing = tgt.execute(
@@ -288,15 +289,13 @@ def commit_staging_to_main(staging_path: str, formats: str = "both") -> dict:
                     + ",".join("?" * len(cols)) + ")",
                     [r[c] for c in cols],
                 )
-                fmt_committed += 1
+                new_keys.add((r["subject_id"], r["relation"], r["object_id"], r["negated"]))
         tgt.commit()
         tgt.close()
-        committed  += fmt_committed
-        updated    += (len(rows) - fmt_committed)
 
     import os as _os
-    legacy = Path(_os.getenv("TRIPLE_STORE_PATH", str(_DB_PATH)))
-    if legacy != _DB_NEO4J and legacy != _DB_METTA and str(legacy) != str(staging):
+    legacy = Path(staging.path(str(_DB_PATH)))
+    if legacy != _DB_NEO4J and legacy != _DB_METTA and str(legacy) != str(stg):
         legacy.parent.mkdir(parents=True, exist_ok=True)
         lc = sqlite3.connect(str(legacy))
         lc.row_factory = sqlite3.Row
@@ -316,7 +315,7 @@ def commit_staging_to_main(staging_path: str, formats: str = "both") -> dict:
         lc.commit()
         lc.close()
 
-    return {"new": committed, "updated": updated, "total": len(rows)}
+    return {"new": len(new_keys), "updated": len(rows) - len(new_keys), "total": len(rows)}
 
 
 def rollback_paper(doc_id: str, formats: str = "both") -> int:
@@ -356,3 +355,42 @@ def count_triples_for_paper(doc_id: str) -> int:
     conn.close()
     return n
 
+
+
+_SYNC_FIELDS = ("subject_id", "subject_name", "subject_type", "relation", "object_id", "object_name",
+                "object_type", "species", "subject_canonical_name", "subject_source_url", "subject_synonyms",
+                "subject_id_source", "object_canonical_name", "object_source_url", "object_synonyms",
+                "object_id_source", "source", "evidence")
+
+
+def _plain(v):
+    v = getattr(v, "value", v)
+    return "; ".join(map(str, v)) if isinstance(v, (list, tuple, set)) else v
+
+
+def sync_record(conn: sqlite3.Connection, record: dict):
+    """Write a record's final values (after repairs, re-resolution, species backfill) to its staged row.
+    If the row now duplicates another fact, merge into that row. Returns the row id that holds the fact."""
+    tid = record.get("triple_id")
+    if not tid:
+        return None
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(triples)")}
+    values = {f: _plain(record.get(f)) for f in _SYNC_FIELDS if f in cols and record.get(f) is not None}
+    values["negated"] = 1 if record.get("negated") else 0
+    for side in ("subject", "object"):
+        if f"{side}_needs_review" in cols:
+            values[f"{side}_needs_review"] = 1 if record.get(f"{side}_needs_review") else 0
+    other = conn.execute(
+        "SELECT id, source_papers FROM triples WHERE subject_id=? AND relation=? AND object_id=? AND negated=? AND id!=?",
+        (values.get("subject_id"), values.get("relation"), values.get("object_id"), values["negated"], tid),
+    ).fetchone()
+    if other:                                               # the repaired fact already exists: merge
+        mine = conn.execute("SELECT source_papers FROM triples WHERE id=?", (tid,)).fetchone()
+        papers = list(dict.fromkeys(json.loads(other[1] or "[]") + json.loads((mine[0] if mine else None) or "[]")))
+        conn.execute("UPDATE triples SET source_papers=? WHERE id=?", (json.dumps(papers), other[0]))
+        conn.execute("DELETE FROM triples WHERE id=?", (tid,))
+        return other[0]
+    sets = ", ".join(f"{k}=?" for k in values)
+    conn.execute(f"UPDATE triples SET {sets}, updated_at=? WHERE id=?",
+                 (*values.values(), datetime.now(timezone.utc).isoformat(), tid))
+    return tid

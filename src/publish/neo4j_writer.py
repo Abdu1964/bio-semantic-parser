@@ -11,6 +11,7 @@ from .node_naming import (
     pick_node_name, pick_node_full_name, pick_node_source_url,
     merge_node_synonyms, pick_node_entity_type, merge_node_evidence,
 )
+from src.schema.biolink_qualifiers import qualifiers
 
 _OUT_DIR   = Path(os.getenv("NEO4J_OUTPUT_DIR", "data/output/neo4j"))
 _DELIMITER = "|"
@@ -110,11 +111,12 @@ def write(records: list, run_dir: Path = None) -> dict:
         "target_id", "target_name", "target_type",
         "relation",
         "confidence", "negated",
-        "species", "tissue", "condition", "effect_size",
+        "species", "tissue", "condition", "effect_size", "evidence_source", "evidence_kind",
         "source_paper", "section",
         "paper_source", "paper_url",
         "validation_verdict", "alignment_action",
         "reasoning", "confidence_channels", "review_reason",
+        "knowledge_level", "agent_type", "object_aspect_qualifier", "object_direction_qualifier",
     ]
 
     node_files: list = []
@@ -166,6 +168,8 @@ def write(records: list, run_dir: Path = None) -> dict:
                         "tissue":              r.get("tissue",       ""),
                         "condition":           r.get("condition",    ""),
                         "effect_size":         r.get("effect_size",  ""),
+                        "evidence_source":     r.get("source") or "study",   # this study or cited work
+                        "evidence_kind":       r.get("evidence") or "measured",
                         "source_paper":        (r.get("document_id", "") or
                                                (json.loads(r.get("source_papers", "[]") or "[]") or [""])[0]),
                         "section":             r.get("section",      ""),
@@ -176,6 +180,7 @@ def write(records: list, run_dir: Path = None) -> dict:
                         "reasoning":           (r.get("reasoning", "") or "")[:300],
                         "confidence_channels": json.dumps(r.get("confidence_channels") or {}),
                         "review_reason":       (r.get("review_reason", "") or "")[:200],
+                        **qualifiers(r),                               # Biolink edge qualifiers
                     })
             _write_edge_cypher(rel.upper(), slug, o_slug,
                                csv_path, cypher_path, out_dir)
@@ -242,11 +247,17 @@ CALL apoc.periodic.iterate(
          r.tissue             = row.tissue,
          r.condition          = row.condition,
          r.effect_size        = row.effect_size,
+         r.evidence_source    = row.evidence_source,
+         r.evidence_kind      = row.evidence_kind,
          r.source_paper       = row.source_paper,
          r.section            = row.section,
          r.paper_source       = row.paper_source,
          r.paper_url          = row.paper_url,
          r.validation_verdict = row.validation_verdict,
+         r.knowledge_level    = row.knowledge_level,
+         r.agent_type         = row.agent_type,
+         r.object_aspect_qualifier    = row.object_aspect_qualifier,
+         r.object_direction_qualifier = row.object_direction_qualifier,
          r.reasoning          = row.reasoning",
     {{batchSize: 1000}}
 )

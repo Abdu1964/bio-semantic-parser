@@ -18,6 +18,13 @@ def _parse_json(raw: str) -> dict:
     return _parse_json_client(raw)
 
 
+def _scope(record: dict) -> str:
+    """The fact's stated scope: condition, tissue or cell system, and whether it is cited work."""
+    parts = [record.get("condition") or "", record.get("tissue") or "",
+             "cited from earlier work" if record.get("source") == "cited" else ""]
+    return "; ".join(p for p in parts if p) or "none stated"
+
+
 def _taxonomy_definition(relation: str) -> str:
     """Return definition + not_this for the given relation type."""
     try:
@@ -57,6 +64,7 @@ EXTRACTED RELATION TO VERIFY:
   Subject  : {subject}
   Relation : {relation}{'  [NEGATED]' if negated else ''}
   Object   : {obj}
+  Scope    : {_scope(record)}
 
 TAXONOMY DEFINITION FOR '{relation}':
 {taxonomy_def}
@@ -85,13 +93,17 @@ Return ONLY this JSON:
 
   "verdict": "VALID" | "REVIEW" | "REJECT",
   "verdict_reasoning": "<1-3 sentences explaining the overall verdict>",
-  "suggested_correction": "<if REJECT or REVIEW: what the correct extraction should be, else empty string>"
+  "suggested_correction": "<if REJECT or REVIEW: describe the correct extraction using Subject/Relation/Object format. The Relation MUST be one of the valid taxonomy values listed below — never invent a new name. Use OTHER only if nothing fits. Else empty string.>"
 }}
+
+VALID RELATION TYPES (use these exact values for Relation in suggested_correction):
+{", ".join(sorted(r.value for r in RelationType))}
 
 VERDICT RULES:
   VALID  — all 5 dimensions correct
   REVIEW — 1-2 issues, extraction is plausible but needs human confirmation
   REJECT — 3+ issues, or wrong direction, or hallucinated entity, or complete mismatch
+  ALSO REJECT a relation when: (a) its subject or object is an unnamed group of entities of one kind (genes, disease genes, target genes, cytokines, DEGs) rather than one specific entity or a named family — processes, phenotypes and outcomes (e.g. disease progression, pathogenesis) are allowed; (b) it describes how the experiment was done (a reference gene used for normalization, a reagent, kit, instrument or cell line used as a tool) rather than a biological finding; (c) its direction (up/down, activates/inhibits) is not stated in the text for that entity; (d) it is [NEGATED] but the text limits that negative finding to a time point, group or system (e.g. 'after 1 day', 'in healthy animals', 'in cell line X') that its Scope does not carry. (e) it is not [NEGATED] but the text reports that claim as falsified, refuted, disproved or rejected. A [NEGATED] relation is CORRECT when the text says the effect did not occur (unaffected, unchanged, not elevated) — never reject it for that.
 """
 
     return [
@@ -142,6 +154,11 @@ def validate(record: dict, source_text: str) -> dict:
             issue_text = data.get(issue_key, "")
             if issue_text:
                 issues.append(f"{dim.upper()}: {issue_text}")
+
+    # Suggest a correction only when both entities are grounded in the text.
+    if not (data.get("subject_correct", True) and data.get("object_correct", True)
+            and data.get("support_strong", True)):
+        correction = ""
 
     # ── Update record ─────────────────────────────────────────────
     flagged       = record.get("flagged_for_review", False)
@@ -199,6 +216,7 @@ def _build_batch_prompt(items: list) -> list:
             f"Subject : {subject}\n"
             f"Relation: {relation}{'  [NEGATED]' if negated else ''}\n"
             f"Object  : {obj}\n"
+            f"Scope   : {_scope(record)}\n"
             f"Reasoning from extraction LLM: {reasoning}"
         )
 
@@ -206,6 +224,7 @@ def _build_batch_prompt(items: list) -> list:
         "SOURCE TEXT (all relations below were extracted from this same chunk of text):\n"
         f"\"{shared_source}\"\n\n"
         "Validate each of the following relations against the SOURCE TEXT above.\n"
+        "ALSO REJECT a relation when: (a) its subject or object is an unnamed group of entities of one kind (genes, disease genes, target genes, cytokines, DEGs) rather than one specific entity or a named family — processes, phenotypes and outcomes (e.g. disease progression, pathogenesis) are allowed; (b) it describes how the experiment was done (a reference gene used for normalization, a reagent, kit, instrument or cell line used as a tool) rather than a biological finding; (c) its direction (up/down, activates/inhibits) is not stated in the text for that entity; (d) it is [NEGATED] but the text limits that negative finding to a time point, group or system (e.g. 'after 1 day', 'in healthy animals', 'in cell line X') that its Scope does not carry. (e) it is not [NEGATED] but the text reports that claim as falsified, refuted, disproved or rejected. A [NEGATED] relation is CORRECT when the text says the effect did not occur (unaffected, unchanged, not elevated) — never reject it for that.\n"
         "For each relation return one JSON object in a top-level 'results' array.\n\n"
         + "\n\n".join(blocks)
         + "\n\nReturn ONLY this JSON:\n"
@@ -250,6 +269,12 @@ def _apply_verdict(record: dict, data: dict) -> dict:
             if issue_text:
                 issues.append(f"{dim.upper()}: {issue_text}")
 
+    # Suggest a correction only when both entities are grounded in the text.
+    entities_in_text = data.get("subject_correct", True) and data.get("object_correct", True)
+    support_ok       = data.get("support_strong", True)
+    if not (entities_in_text and support_ok):
+        correction = ""
+
     flagged       = record.get("flagged_for_review", False)
     review_reason = record.get("review_reason", "")
     if verdict in ("REVIEW", "REJECT"):
@@ -286,7 +311,7 @@ def validate_batch(pairs: list) -> list:
     messages = _build_batch_prompt(pairs)
     try:
         raw  = _call_llm(messages=messages, model=_MODEL, temperature=_TEMPERATURE,
-                         max_tokens=int(os.getenv("LLM_OUTPUT_TOKENS", "4096")))
+                         max_tokens=max(int(os.getenv("LLM_OUTPUT_TOKENS", "4096")), 400 * len(pairs)))   # room for every verdict
         data = _parse_json(raw)
         results = data.get("results", [])
     except Exception as exc:
@@ -308,3 +333,28 @@ def validate_batch(pairs: list) -> list:
         else:
             updated.append(_apply_verdict(record, verdict_data))
     return updated
+
+
+def second_opinion(record: dict, source_text: str) -> dict:
+    """Strict single-relation re-check of a REVIEW/SKIPPED record."""
+    first = record.get("validation_verdict", "SKIPPED")
+    checked = validate(record, source_text)
+    if checked.get("validation_verdict") == "SKIPPED":
+        return record                       # keep the first verdict
+    checked["first_verdict"] = first
+    return checked
+
+
+def second_opinions(records: list, text_for, workers: int = _BATCH_WORKERS) -> tuple:
+    """Second opinion on REVIEW/SKIPPED records; returns (records, changed)."""
+    from concurrent.futures import ThreadPoolExecutor
+    idx = [i for i, r in enumerate(records)
+           if r.get("validation_verdict") in ("REVIEW", "SKIPPED") and not r.get("is_contradiction")]
+    if not idx:
+        return records, 0
+    out = list(records)
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
+        for i, res in zip(idx, ex.map(lambda i: second_opinion(records[i], text_for(records[i])), idx)):
+            out[i] = res
+    changed = sum(1 for i in idx if out[i].get("validation_verdict") != records[i].get("validation_verdict"))
+    return out, changed
