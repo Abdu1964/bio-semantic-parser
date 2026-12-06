@@ -110,7 +110,7 @@ def write(records: list, run_dir: Path = None) -> dict:
         "source_id", "source_name", "source_type",
         "target_id", "target_name", "target_type",
         "relation",
-        "confidence", "negated",
+        "confidence", "evidence_count", "evidence_confidence", "negated",
         "species", "tissue", "condition", "effect_size", "evidence_source", "evidence_kind",
         "source_paper", "section",
         "paper_source", "paper_url",
@@ -163,6 +163,8 @@ def write(records: list, run_dir: Path = None) -> dict:
                         "target_type":         id_to_row.get(o_id, {}).get("entity_type") or r.get("object_type",  ""),
                         "relation":            r.get("relation",     "") or rel,
                         "confidence":          r.get("confidence",   0.0),
+                        "evidence_count":      r.get("evidence_count", 1),
+                        "evidence_confidence": r.get("evidence_confidence", 0.5),
                         "negated":             str(r.get("negated", False)).lower(),
                         "species":             r.get("species",      ""),
                         "tissue":              r.get("tissue",       ""),
@@ -242,6 +244,8 @@ CALL apoc.periodic.iterate(
      MATCH (target:{target_type} {{id: row.target_id}})
      CREATE (source)-[r:{relation}]->(target)
      SET r.confidence         = toFloat(row.confidence),
+         r.evidence_count     = toInteger(row.evidence_count),
+         r.evidence_confidence = toFloat(row.evidence_confidence),
          r.negated            = row.negated,
          r.species            = row.species,
          r.tissue             = row.tissue,

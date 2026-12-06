@@ -201,8 +201,10 @@ class TestDeduplicationStore:
             deduplication.deduplicate({**base, "document_id": paper})
         rows = deduplication.get_all_triples()
         row = next(r for r in rows if r["subject_id"] == "NCBI_GENE:1")
-        # 3 independent papers → Truth_w2c(3) = 3/4 = 0.75
-        assert row["confidence"] == pytest.approx(0.75, abs=1e-4)
+        # 3 independent papers → evidence N = 3, N/(N+1) = 0.75; confidence stays the score (all 0.5)
+        assert row["evidence_count"] == 3
+        assert row["evidence_confidence"] == pytest.approx(0.75, abs=1e-4)
+        assert row["confidence"] == pytest.approx(0.5, abs=1e-4)
         assert row["source_papers"].count("p") == 3
 
     def test_negated_and_positive_are_distinct_triples(self, temp_triple_store):
