@@ -45,6 +45,27 @@ def test_inverse_predicates_become_canonical():
     assert (out[0].subject_name, out[0].relation.value, out[0].object_name) == ("RTD-1", "regulates", "IL6")
 
 
-def test_every_biolink_predicate_is_accounted_for():
+def test_every_biolink_predicate_is_a_relation():
+    import re
+    from src.schema.biolink_generated import COVERAGE, INVERSE_TO_CANONICAL, REPLACED_BY
+    values = {r.value for r in RelationType}
+    assert len(COVERAGE) == 247
+    assert all(re.sub(r"[^a-z0-9]+", "_", n) in values for n in COVERAGE)
+    assert set(INVERSE_TO_CANONICAL.values()) <= values and set(REPLACED_BY.values()) <= values
+
+
+def test_every_relation_maps_to_a_biolink_predicate():
+    import re
     from src.schema.biolink_generated import COVERAGE
-    assert COVERAGE and all(v == "direct" or v == "added" or v.startswith(("inverse of ", "not applicable")) for v in COVERAGE.values())
+    predicates = {re.sub(r"[^a-z0-9]+", "_", n) for n in COVERAGE}
+    targets = {r.value: v.split(":", 1)[1].split(" ")[0] for r, v in BIOLINK_MAPPING.items()}
+    assert set(targets) == {r.value for r in RelationType}
+    assert {r: t for r, t in targets.items() if t not in predicates} == {}
+
+
+def test_inverse_deprecated_and_abstract_are_not_prompted():
+    from src.extraction.extractor import _get_system_prompt, _canonical_direction
+    prompt = _get_system_prompt()
+    for rel in ("affected_by", "binds", "treats_or_applied_or_studied_to_treat"):
+        assert f" {rel}:" not in prompt and f"| {rel} |" not in prompt
+    assert _canonical_direction({"relation": "genetic_association"})["relation"] == "genetically_associated_with"

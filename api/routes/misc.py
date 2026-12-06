@@ -234,80 +234,89 @@ async def resume_from_layer(
 @router.get("/api/results")
 async def get_results(doc_id: str = ""):
     """Return output file paths and metrics for the most recent completed run of a paper."""
+    if not doc_id:
+        return JSONResponse({"error": "doc_id required"}, status_code=400)
     try:
-        import json as _j
-        if not doc_id:
-            return JSONResponse({"error": "doc_id required"}, status_code=400)
-
-        _safe = doc_id.replace("/", "_").replace(":", "_")
-        from src.publish.output_layer import run_dirs_for
-        candidates = run_dirs_for(doc_id, _ROOT / "data" / "kg_output")   # newest first, nested runs too
-        if not candidates:
-            return JSONResponse({"error": "No output found for this paper"}, status_code=404)
-
-        run_dir = candidates[0]
-
-        eval_report = {}
-        eval_path = run_dir / "eval_report.json"
-        if eval_path.exists():
-            try:
-                eval_report = _j.loads(eval_path.read_text())
-            except Exception:
-                pass
-
-        all_results = []
-        ver_json = run_dir / "verification_report.json"
-        if ver_json.exists():
-            try:
-                raw = _j.loads(ver_json.read_text())
-                if isinstance(raw, list):
-                    all_results = raw
-            except Exception:
-                pass
-
-        n_verified  = sum(1 for r in all_results if r.get("overall_status") == "CONFIRMED")
-        n_total     = len(all_results)
-        ver_results = all_results[:35]                 # display payload only
-
-        graph_html = run_dir / "graph.html"
-        ver_html   = run_dir / "verification_report.html"
-        pln_html   = (run_dir / "pln_graph.html") if (run_dir / "pln_graph.html").exists() \
-                     else (run_dir / "pln" / "pln_graph.html")
-
-        from api.pipeline_utils import _count_run_edges, _count_run_nodes
-        neo4j_edges = _count_run_edges(run_dir, "neo4j")
-        metta_edges = _count_run_edges(run_dir, "metta")
-        neo4j_nodes = _count_run_nodes(run_dir)
-
-        staging_db = next((p for fmt in ("both", "neo4j", "metta")
-                           if (p := _ROOT / "data" / "staging" / f"{_safe}_{fmt}.db").exists()), None)
-
-        return {
-            "run_dir":        str(run_dir),
-            "graph_html":     str(graph_html)  if graph_html.exists()  else "",
-            "pln_html":       str(pln_html)    if pln_html.exists()    else "",
-            "ver_html":       str(ver_html)    if ver_html.exists()    else "",
-            "staging_db":     str(staging_db)  if staging_db else "",
-            "neo4j_edges":    neo4j_edges,
-            "neo4j_nodes":    neo4j_nodes,
-            "metta_edges":    metta_edges,
-            "metta_nodes":    0,
-            "verified":       n_verified,
-            "total":          n_total,
-            "ver_results":    ver_results,
-            "paper_precision": eval_report.get("precision", 0.0),
-            "paper_recall":    eval_report.get("recall",    0.0),
-            "paper_f1":        eval_report.get("f1",        0.0),
-            "paper_tp":        eval_report.get("tp",        0),
-            "paper_fp":        eval_report.get("fp",        0),
-            "paper_fn":        eval_report.get("fn",        0),
-            "auto_insert":     n_verified,
-            "human_review":    0,
-        }
+        res = results_for(doc_id)
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=500)
+    if res is None:
+        return JSONResponse({"error": "No output found for this paper"}, status_code=404)
+    return res
+
+
+def results_for(doc_id: str, all_facts: bool = False) -> dict | None:
+    """Output paths and metrics of a paper's newest run, None if it has none. all_facts: every
+    verified fact, not only the first 35 the UI shows."""
+    import json as _j
+    _safe = doc_id.replace("/", "_").replace(":", "_")
+    from src.publish.output_layer import run_dirs_for
+    candidates = run_dirs_for(doc_id, _ROOT / "data" / "kg_output")   # newest first, nested runs too
+    if not candidates:
+        return None
+
+    run_dir = candidates[0]
+
+    eval_report = {}
+    eval_path = run_dir / "eval_report.json"
+    if eval_path.exists():
+        try:
+            eval_report = _j.loads(eval_path.read_text())
+        except Exception:
+            pass
+
+    all_results = []
+    ver_json = run_dir / "verification_report.json"
+    if ver_json.exists():
+        try:
+            raw = _j.loads(ver_json.read_text())
+            if isinstance(raw, list):
+                all_results = raw
+        except Exception:
+            pass
+
+    n_verified  = sum(1 for r in all_results if r.get("overall_status") == "CONFIRMED")
+    n_total     = len(all_results)
+    ver_results = all_results if all_facts else all_results[:35]
+
+    graph_html = run_dir / "graph.html"
+    ver_html   = run_dir / "verification_report.html"
+    pln_html   = (run_dir / "pln_graph.html") if (run_dir / "pln_graph.html").exists() \
+                 else (run_dir / "pln" / "pln_graph.html")
+
+    from api.pipeline_utils import _count_run_edges, _count_run_nodes
+    neo4j_edges = _count_run_edges(run_dir, "neo4j")
+    metta_edges = _count_run_edges(run_dir, "metta")
+    neo4j_nodes = _count_run_nodes(run_dir)
+
+    staging_db = next((p for fmt in ("both", "neo4j", "metta")
+                       if (p := _ROOT / "data" / "staging" / f"{_safe}_{fmt}.db").exists()), None)
+
+    return {
+        "run_dir":        str(run_dir),
+        "graph_html":     str(graph_html)  if graph_html.exists()  else "",
+        "pln_html":       str(pln_html)    if pln_html.exists()    else "",
+        "ver_html":       str(ver_html)    if ver_html.exists()    else "",
+        "staging_db":     str(staging_db)  if staging_db else "",
+        "neo4j_edges":    neo4j_edges,
+        "neo4j_nodes":    neo4j_nodes,
+        "metta_edges":    metta_edges,
+        "metta_nodes":    0,
+        "verified":       n_verified,
+        "total":          n_total,
+        "ver_results":    ver_results,
+        "paper_precision": eval_report.get("precision", 0.0),
+        "paper_recall":    eval_report.get("recall",    0.0),
+        "paper_f1":        eval_report.get("f1",        0.0),
+        "paper_tp":        eval_report.get("tp",        0),
+        "paper_fp":        eval_report.get("fp",        0),
+        "paper_fn":        eval_report.get("fn",        0),
+        "auto_insert":     n_verified,
+        "human_review":    0,
+    }
 
 
 @router.get("/api/status")
 async def status():
-    return {"status": "running", "active_runs": len(_connections)}
+    from api.routes.extract_api import active_jobs
+    return {"status": "running", "active_runs": len(_connections) + active_jobs()}

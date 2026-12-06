@@ -129,11 +129,15 @@ class TestBiolinkMapping:
         for rel, mapping in BIOLINK_MAPPING.items():
             assert mapping.startswith("biolink:"), f"Bad prefix for {rel}: {mapping}"
 
-    def test_activates_maps_to_positive_regulation(self):
-        assert BIOLINK_MAPPING[RelationType.ACTIVATES] == "biolink:positively_regulates"
+    def test_activates_maps_to_affects_increased_activity(self):
+        from src.schema.biolink_qualifiers import _ASPECT_DIRECTION
+        assert BIOLINK_MAPPING[RelationType.ACTIVATES] == "biolink:affects"
+        assert _ASPECT_DIRECTION["activates"] == ("activity", "increased")
 
-    def test_inhibits_maps_to_negative_regulation(self):
-        assert BIOLINK_MAPPING[RelationType.INHIBITS] == "biolink:negatively_regulates"
+    def test_inhibits_maps_to_affects_decreased_activity(self):
+        from src.schema.biolink_qualifiers import _ASPECT_DIRECTION
+        assert BIOLINK_MAPPING[RelationType.INHIBITS] == "biolink:affects"
+        assert _ASPECT_DIRECTION["inhibits"] == ("activity", "decreased")
 
     def test_causes_maps_to_causes(self):
         assert BIOLINK_MAPPING[RelationType.CAUSES] == "biolink:causes"

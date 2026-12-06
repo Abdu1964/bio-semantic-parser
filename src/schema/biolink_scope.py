@@ -5,10 +5,17 @@ from src.schema.biolink_generated import ANCESTORS, DOMAIN_RANGE, ENTITY_CLASS, 
 
 ENABLED = os.getenv("BIOLINK_PROMPT_FILTER", "true").lower() == "true"
 _GENERATED = frozenset(g["value"] for g in GENERATED)
+# Inverses (stored as their partner), deprecated and abstract predicates are accepted but never offered
+NOT_PROMPTED = frozenset(g["value"] for g in GENERATED if g.get("kind") in ("inverse", "deprecated", "abstract"))
 
 
 def hidden_relations(labels) -> frozenset:
-    """Generated relations whose Biolink domain or range fits no entity in the chunk (none hidden if a label is unknown)."""
+    """NOT_PROMPTED, plus generated relations whose Biolink domain or range fits no entity in the chunk."""
+    return NOT_PROMPTED | _out_of_scope(labels)
+
+
+def _out_of_scope(labels) -> frozenset:
+    """Generated relations whose Biolink domain or range fits no entity in the chunk (none if a label is unknown)."""
     if not ENABLED or not labels:
         return frozenset()
     classes = set()

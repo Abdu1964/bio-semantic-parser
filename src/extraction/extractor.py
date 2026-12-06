@@ -15,7 +15,8 @@ import httpx
 from src.schema.taxonomy import TAXONOMY, ENTITY_TAXONOMY, RelationType, EntityType
 from src.schema.pydantic_model import BiologicalRelation, ExtractionResult
 from src.sentences import split_sentences
-from src.schema.biolink_generated import INVERSE_TO_CANONICAL
+from src.schema.biolink_generated import INVERSE_TO_CANONICAL, REPLACED_BY
+from src.schema.biolink_scope import NOT_PROMPTED
 from src.llm_client import llm_slot
 
 logger = logging.getLogger(__name__)
@@ -40,7 +41,7 @@ _CACHED_SYSTEM_PROMPT: dict = {}
 def _get_system_prompt(chunk: dict = None) -> str:
     """System prompt; Biolink-generated relations whose domain/range fit no entity in the chunk are left out."""
     from src.schema.biolink_scope import hidden_relations
-    hidden = hidden_relations({e.get("label") for e in (chunk or {}).get("entities", [])}) if chunk else frozenset()
+    hidden = hidden_relations({e.get("label") for e in (chunk or {}).get("entities", [])}) if chunk else NOT_PROMPTED
     if hidden not in _CACHED_SYSTEM_PROMPT:
         _CACHED_SYSTEM_PROMPT[hidden] = _system_prompt(hidden)
     return _CACHED_SYSTEM_PROMPT[hidden]
@@ -62,7 +63,7 @@ def _client() -> OpenAI:
 
 # ── JSON schema block (given to LLM in system prompt) ────────────────────────
 
-_RELATION_VALUES = " | ".join(r.value for r in RelationType)
+_RELATION_VALUES = " | ".join(r.value for r in RelationType if r.value not in NOT_PROMPTED)
 _ENTITY_VALUES   = " | ".join(e.value for e in EntityType)
 
 _JSON_SCHEMA = """\
@@ -321,8 +322,11 @@ _MAX_SPLIT_DEPTH = 2           # halves, then quarters
 
 
 def _canonical_direction(r: dict) -> dict:
-    """A Biolink inverse predicate ('regulated by') becomes its canonical relation with subject and object swapped."""
+    """A Biolink inverse predicate ('regulated by') becomes its canonical relation with subject and object swapped;
+    a deprecated one becomes its Biolink replacement."""
     rel = re.sub(r"[^a-z0-9]+", "_", str(r.get("relation") or "").lower()).strip("_") if isinstance(r, dict) else ""
+    if rel in REPLACED_BY:
+        return {**r, "relation": REPLACED_BY[rel]}
     canon = INVERSE_TO_CANONICAL.get(rel)
     if not canon:
         return r

@@ -25,6 +25,7 @@ from api.routes.kg_editor        import router as _kg_editor_router
 from api.routes.source_grounding import router as _sg_router
 from api.routes.misc             import router as _misc_router
 from api.routes.export           import router as _export_router
+from api.routes.extract_api      import router as _extract_router
 
 
 @asynccontextmanager
@@ -48,6 +49,7 @@ app.include_router(_kg_editor_router)
 app.include_router(_sg_router)
 app.include_router(_misc_router)
 app.include_router(_export_router)
+app.include_router(_extract_router)
 
 _STATIC = _ROOT / "frontend" / "static"
 if _STATIC.exists():
