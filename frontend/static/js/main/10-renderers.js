@@ -517,7 +517,8 @@ function verifyReviewSource(i) {
   btn.disabled = true;
   btn.innerHTML = '🔍 Searching…';
 
-  const docId = window._outputData && window._outputData.run_dir ? window._outputData.run_dir.split('/').pop() : '';
+  const out = (typeof _outputData !== 'undefined' && _outputData.run_dir) ? _outputData : (window._outputData || {});
+  const docId = out.run_dir ? String(out.run_dir).split('/').pop() : '';   // the run folder; the API finds its paper
 
   fetch('/api/source-grounding', {
     method: 'POST',
@@ -926,7 +927,7 @@ function renderOutput(d) {
       <div class="out-card pln-card" onclick="openViewer('${plnSrc}','PLN AtomSpace')"
            title="Opens PLN graph — stv values, inferred triples, contradictions ↗">
         <div class="oc-icon">🔮</div>
-        <div class="oc-label">PLN AtomSpace</div>
+        <div class="oc-label">PLN Reasoning</div>
         <div class="oc-meta">${d.pln_extracted||0} extracted · ${d.pln_inferred||0} inferred</div>
         <span class="oc-badge oc-pln">MeTTa + stv ↗</span>
       </div>`;

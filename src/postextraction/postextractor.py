@@ -284,6 +284,10 @@ def process(
     # ── Step 1c: facts read from figures, checked against the paper's text by meaning ──
     if resume_from_step <= 2 and records:
         from src.figures.vision import text_check
+        from src.figures.vision.reader import amount_if_holder_record
+        for r in records:
+            if r.get("section") == "figure":
+                amount_if_holder_record(r)                 # subject types are final only now
         if text_check.ENABLED and any(r.get("section") == "figure" for r in records):
             _paper = " ".join(c.get("text", "") for c in all_chunks if c.get("section") != "figure")
             _fc = text_check.check(records, _paper)

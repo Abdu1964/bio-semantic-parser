@@ -207,6 +207,8 @@ def build_graph_data(neo4j_dirs: list) -> tuple:
         edges = _read_edges(neo4j_dir)
         all_nodes.update(nodes)
         all_edges.extend(edges)
+    for i, e in enumerate(all_edges, 1):          # each folder numbers its edges from 1
+        e["id"] = i
     return all_nodes, all_edges
 
 
@@ -227,6 +229,7 @@ def render_html(nodes: dict, edges: list, output_path: Path, title: str,
         '></script>'
     )
 
+    big = len(nodes) > 400          # large graphs: lighter layout and drawing, so pan and zoom stay smooth
     degrees: dict = {}
     for e in edges:
         degrees[e["source_id"]] = degrees.get(e["source_id"], 0) + 1
@@ -249,10 +252,10 @@ def render_html(nodes: dict, edges: list, output_path: Path, title: str,
                       "border": color,
                       "highlight": {"background": "#FFFFFF", "border": color},
                       "hover":     {"background": "#FFFFFF", "border": color}},
-            "size":  max(18, 12 + degree * 5),
+            "size":  (min(34, 10 + 4 * degree ** 0.5) if big else min(60, max(18, 12 + degree * 5))),
             "font":  {"color": "#ffffff", "size": 12, "face": "Inter, sans-serif",
                       "strokeWidth": 3, "strokeColor": "#00000066"},
-            "shadow": {"enabled": True, "color": color + "88", "size": 16, "x": 0, "y": 0},
+            "shadow": {"enabled": not big, "color": color + "88", "size": 16, "x": 0, "y": 0},
             "borderWidth": 2,
             "borderWidthSelected": 3,
             "_name":  name,
@@ -268,8 +271,9 @@ def render_html(nodes: dict, edges: list, output_path: Path, title: str,
         _review_reason = e.get("review_reason", "") or e.get("_review_reason", "")
         _verdict = e.get("validation", "") or e.get("_validation", "")
         _human   = bool(_review_reason) or _verdict in ("REVIEW", "REJECT")
-        color   = "#888888" if neg else ("#F59E0B" if _human else _edge_color(rel))
-        label   = ("✗ " if neg else "") + ("👤 " if _human else "") + rel.replace("_", " ")
+        inf     = bool(e.get("inferred"))                # derived by PLN, not stated in a paper
+        color   = "#a855f7" if inf else "#888888" if neg else ("#F59E0B" if _human else _edge_color(rel))
+        label   = ("⛓ " if inf else "") + ("✗ " if neg else "") + ("👤 " if _human else "") + rel.replace("_", " ")
         conf    = e["confidence"]
         vis_edges.append({
             "id":     e["id"],
@@ -280,12 +284,12 @@ def render_html(nodes: dict, edges: list, output_path: Path, title: str,
             "color":  {"color": color + "cc", "highlight": "#ffffff", "hover": "#ffffff",
                        "opacity": 0.85},
             "width":  max(1.5, conf * 3.5),
-            "dashes": neg,
+            "dashes": [6, 4] if inf else neg,
             "arrows": {"to": {"enabled": True, "scaleFactor": 0.6}},
             "font":   {"color": "#ffffff", "size": 11, "align": "middle",
                        "face": "Inter, sans-serif",
                        "strokeWidth": 3, "strokeColor": "#00000066"},
-            "shadow": {"enabled": True, "color": color + "55", "size": 8, "x": 0, "y": 0},
+            "shadow": {"enabled": not big, "color": color + "55", "size": 8, "x": 0, "y": 0},
             "_relation":     rel,
             "_subject_name": _display_name(e["source_id"], e.get("source_name", "")),
             "_object_name":  _display_name(e["target_id"], e.get("target_name", "")),
@@ -293,6 +297,9 @@ def render_html(nodes: dict, edges: list, output_path: Path, title: str,
             "_object_id":    e["target_id"],
             "_confidence":   conf,
             "_negated":      neg,
+            "_inferred":     inf,
+            "_via":          e.get("inferred_via", ""),
+            "_trace":        e.get("trace"),
             # source_paper may be empty when rebuilt from unified DB (uses source_papers JSON)
             # fall back to first entry of source_papers JSON array
             "_paper":        (e.get("source_paper", "") or
@@ -489,6 +496,22 @@ def render_html(nodes: dict, edges: list, output_path: Path, title: str,
   {items}
 </div>"""
 
+    _smooth = "false" if big else "{type: 'curvedCW', roundness: 0.2}"
+    _solver = ("solver: 'forceAtlas2Based', forceAtlas2Based: {gravitationalConstant: -80, centralGravity: 0.008, "
+               "springLength: 140, springConstant: 0.06, damping: 0.6, avoidOverlap: 1}, minVelocity: 1.5,"
+               if big else
+               "barnesHut: {gravitationalConstant: -12000, centralGravity: 0.1, springLength: 220, "
+               "springConstant: 0.04, damping: 0.12, avoidOverlap: 0.3},")
+    _n_fwd = sum(1 for e in edges if e.get("inferred") and e.get("inferred_via") != "backward")
+    _n_bwd = sum(1 for e in edges if e.get("inferred_via") in ("backward", "both"))
+    _chip = ('style="margin-left:8px;padding:4px 10px;border-radius:14px;border:1px solid #a855f766;'
+             'background:none;color:#c4b5fd;font-size:12px;cursor:pointer"')
+    _inf_chips = (f'<button {_chip} onclick="showInferred(\'\')">All</button>'
+                  f'<button id="chip-fwd" {_chip} onclick="showInferred(\'forward\')">⛓ Forward-inferred ({_n_fwd})</button>'
+                  f'<button id="chip-bwd" {_chip} onclick="showInferred(\'backward\')">↩ Backward-inferred ({_n_bwd})</button>'
+                  if _n_fwd or _n_bwd else '')
+    _inf_legend = ('<h4 style="color:#a855f7">Purple dashed = inferred by PLN</h4>'
+                   if any(e.get("inferred") for e in edges) else '')
     html = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -613,6 +636,7 @@ def render_html(nodes: dict, edges: list, output_path: Path, title: str,
   </select>
   {_papers_btn}
   <input id="search-box" type="text" placeholder="Search nodes…" oninput="searchNodes(this.value)">
+  {_inf_chips}
   <span id="stats">{len(nodes)} nodes · {len(edges)} edges</span>
 </div>
 {_papers_html}
@@ -620,11 +644,13 @@ def render_html(nodes: dict, edges: list, output_path: Path, title: str,
 <div id="main">
   <div id="graph-container">
     <div id="network"></div>
+    <div id="inf-drawer"><div class="ifd-head" id="ifd-head"></div><div class="ifd-body" id="ifd-body"></div></div>
     <div id="legend">
       <h4>Node types</h4>
       {"".join(f'<div class="legend-item"><div class="legend-dot" style="background:{c}"></div>{t.replace("_"," ").title()}</div>' for t, c in legend_nodes[:10])}
       <h4 style="margin-top:8px">Edge width = confidence</h4>
       <h4>Dashed = negated</h4>
+      {_inf_legend}
     </div>
   </div>
 
@@ -803,9 +829,159 @@ function updatePaperBadge(paperId) {{
   el.outerHTML = badgeForPaper(paperId);
 }}
 
+// ── Inferred triples: scope follows the selected paper; a drawer lists them, one opens as its derivation ──
+let _curPaper = '', _infVia = '', _infSel = null, _drawerOpen = true;
+(function () {{
+  const st = document.createElement('style');
+  st.textContent = `
+  #inf-drawer {{ position:absolute; left:14px; right:14px; bottom:14px; max-height:46%; display:none; flex-direction:column;
+    background:rgba(13,17,23,.93); backdrop-filter:blur(10px); border:1px solid rgba(168,85,247,.35); border-radius:14px;
+    box-shadow:0 14px 44px rgba(0,0,0,.55); z-index:6; font:12px Inter,system-ui,sans-serif; color:#c9d1d9; overflow:hidden }}
+  .ifd-head {{ display:flex; align-items:center; gap:10px; padding:10px 14px; border-bottom:1px solid rgba(255,255,255,.06) }}
+  .ifd-title {{ font-weight:700; color:#e9d5ff; font-size:13px }}
+  .ifd-scope {{ padding:2px 9px; border-radius:10px; background:rgba(168,85,247,.15); color:#c4b5fd }}
+  .ifd-hint {{ color:#6e7681 }}
+  .ifd-btn {{ background:none; border:1px solid rgba(255,255,255,.12); color:#c4b5fd; border-radius:8px; padding:3px 10px; cursor:pointer }}
+  .ifd-btn:hover {{ background:rgba(168,85,247,.15) }}
+  .ifd-toggle {{ margin-left:auto; width:30px; height:26px; padding:0; font-size:14px }}
+  .ifd-body {{ overflow:auto; padding:6px 8px 10px }}
+  .ifd-row {{ display:grid; grid-template-columns:30px 1fr auto auto; gap:10px; align-items:center; padding:10px 12px;
+    margin:0 0 6px; border-radius:11px; cursor:pointer; background:rgba(255,255,255,.025);
+    border:1px solid rgba(255,255,255,.06); transition:background .15s, border-color .15s, transform .15s }}
+  .ifd-row:hover {{ background:rgba(168,85,247,.10); border-color:rgba(168,85,247,.45); transform:translateY(-1px) }}
+  .ifd-n {{ color:#6e7681; text-align:right; font-variant-numeric:tabular-nums }}
+  .ifd-ent {{ color:#f0f6fc; font-weight:600 }}
+  .ifd-rel {{ color:#c4b5fd; margin:0 4px }}
+  .ifd-pill {{ padding:2px 8px; border-radius:10px; background:rgba(255,255,255,.06); color:#8b949e; font-variant-numeric:tabular-nums; white-space:nowrap }}
+  .ifd-kind {{ padding:2px 9px; border-radius:10px; background:rgba(168,85,247,.18); color:#d8b4fe; white-space:nowrap }}
+  .ifd-detail {{ display:grid; grid-template-columns:minmax(0,3fr) minmax(0,2fr); gap:12px; padding:6px 6px 8px }}
+  .ifd-card {{ background:rgba(255,255,255,.03); border:1px solid rgba(255,255,255,.07); border-radius:12px; padding:12px 14px }}
+  .ifd-h {{ font-size:10px; letter-spacing:.08em; text-transform:uppercase; color:#8b949e; margin-bottom:8px }}
+  .ifd-step {{ display:flex; gap:10px; align-items:flex-start; margin:7px 0 }}
+  .ifd-num {{ width:20px; height:20px; border-radius:50%; background:#a855f7; color:#fff; display:inline-flex;
+    align-items:center; justify-content:center; font-size:11px; flex:none }}
+  .ifd-src {{ color:#6e7681; font-size:11px; margin-top:2px }}
+  .ifd-result {{ margin-top:10px; padding-top:10px; border-top:1px dashed rgba(168,85,247,.4); color:#e9d5ff }}
+  .ifd-mono {{ font-family:ui-monospace,Menlo,monospace; color:#e6edf3; word-break:break-all }}
+  .ifd-muted {{ color:#8b949e; margin-top:6px }}`;
+  document.head.appendChild(st);
+}})();
+const _esc = t => String(t == null ? '' : t).replace(/[&<>"]/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}})[c]);
+const _nameOf = id => (NODES_DATA.find(n => n.id === id) || {{}})._name || id;
+const _words = r => String(r || '').replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
+const _relText = t => _esc(String(t || '').replace(/ \(inferred\)$/, '')).replace(/—\[(\w+)\]→/g, (m, r) => `<span class="ifd-rel">—[${{_words(r)}}]→</span>`);
+const _KINDS = [['schema_isa', 'parent relation'], ['schema_symmetric', 'symmetric'], ['schema_transitive', 'transitive'], ['mined_', 'learned pattern']];
+const _kind = t => {{ const k = _KINDS.find(([p]) => (t.rule || '').startsWith(p)); const n = (t.premises || []).length;
+  return `${{k ? k[1] : 'rule'}} · ${{n}} premise${{n === 1 ? '' : 's'}}`; }};
+function _inPaper(e, label) {{
+  const p = e._paper || '';
+  if (!p) return false;
+  const ids = p.startsWith('[') ? (() => {{ try {{ return JSON.parse(p); }} catch (x) {{ return [p]; }} }})() : [p];
+  return ids.some(id => paperLabel(String(id).trim()) === label);
+}}
+function _premiseEdges(e) {{
+  const prem = ((e._trace || {{}}).premises || []).filter(p => p.from && p.to);
+  return EDGES_DATA.filter(x => prem.some(p => p.from === x.from && p.to === x.to && p.rel === x._relation));
+}}
+function _infEdges(via) {{        // inferred triples of one direction ('' = both), within the selected paper
+  const ways = v => v === 'both' ? ['forward', 'backward'] : [v || 'forward'];      // found both ways: under both
+  return EDGES_DATA.filter(e => e._inferred && (!via || ways(e._via).includes(via))
+    && (!_curPaper || _inPaper(e, _curPaper) || _premiseEdges(e).some(x => _inPaper(x, _curPaper))));
+}}
+function _updateChips() {{
+  const f = document.getElementById('chip-fwd'), b = document.getElementById('chip-bwd');
+  if (f) f.textContent = `⛓ Forward-inferred (${{_infEdges('forward').length}})`;
+  if (b) b.textContent = `↩ Backward-inferred (${{_infEdges('backward').length}})`;
+}}
+function _showEdges(list, animate) {{      // these edges with their premise facts, and nothing else
+  const shown = new Set();
+  list.forEach(e => {{ shown.add(e.id); _premiseEdges(e).forEach(x => shown.add(x.id)); }});
+  const ids = new Set();
+  EDGES_DATA.forEach(e => {{ if (shown.has(e.id)) {{ ids.add(e.from); ids.add(e.to); }} }});
+  nodesDS.update(NODES_DATA.map(n => ({{id: n.id, hidden: !ids.has(n.id)}})));
+  edgesDS.update(EDGES_DATA.map(e => ({{id: e.id, hidden: !shown.has(e.id)}})));
+  if (ids.size) _fitAbove([...ids], animate);
+  return ids;
+}}
+function _fitAbove(ids, animate) {{      // fit into the area the drawer leaves free
+  network.fit({{nodes: ids, animation: false}});
+  const d = document.getElementById('inf-drawer');
+  const h = d && d.style.display === 'flex' ? d.offsetHeight + 14 : 0;
+  if (!h) return;
+  const sc = network.getScale() * Math.max(0.35, 1 - h / network.body.container.clientHeight);
+  const pos = network.getViewPosition();
+  network.moveTo({{position: {{x: pos.x, y: pos.y + (h / 2) / sc}}, scale: sc,
+                  animation: animate ? {{duration: 450, easingFunction: 'easeInOutQuad'}} : false}});
+}}
+function showReasoned() {{ _showEdges(_infEdges(''), false); }}
+function showInferred(via) {{
+  _infVia = via; _infSel = null;
+  if (!via) {{
+    document.getElementById('inf-drawer').style.display = 'none';
+    if (_curPaper) filterByPaper(_curPaper); else {{
+      nodesDS.update(NODES_DATA.map(n => ({{id: n.id, hidden: false}})));
+      edgesDS.update(EDGES_DATA.map(e => ({{id: e.id, hidden: false}})));
+      network.fit({{animation: false}});
+    }}
+    return;
+  }}
+  renderInfTable(via);
+  _showEdges(_infEdges(via), true);
+}}
+function toggleDrawer() {{
+  _drawerOpen = !_drawerOpen;
+  renderInfTable(_infVia);
+  _showEdges(_infSel != null ? [EDGES_DATA.find(x => String(x.id) === String(_infSel))] : _infEdges(_infVia), true);
+}}
+function renderInfTable(via) {{
+  const box = document.getElementById('inf-drawer'), head = document.getElementById('ifd-head'), body = document.getElementById('ifd-body');
+  const rows = _infEdges(via);
+  const sel = _infSel != null ? EDGES_DATA.find(x => String(x.id) === String(_infSel)) : null;
+  const title = via === 'backward' ? '↩ Backward-inferred' : '⛓ Forward-inferred';
+  head.innerHTML = (sel ? `<button class="ifd-btn" onclick="backToList()">← All ${{rows.length}}</button>` : '')
+    + `<span class="ifd-title">${{title}} · ${{rows.length}}</span>`
+    + `<span class="ifd-scope">${{_curPaper ? _esc(_curPaper) : 'all papers'}}</span>`
+    + (sel ? '' : '<span class="ifd-hint">click a triple to see how it was inferred</span>')
+    + `<button class="ifd-btn ifd-toggle" title="${{_drawerOpen ? 'Hide' : 'Show'}}" onclick="toggleDrawer()">${{_drawerOpen ? '▾' : '▴'}}</button>`;
+  body.style.display = _drawerOpen ? '' : 'none';
+  if (sel) {{
+    const t = sel._trace || {{}};
+    const steps = (t.premises || []).map((p, k) => `<div class="ifd-step"><span class="ifd-num">${{k + 1}}</span><div>
+        ${{_relText(p.text)}}${{/ \(inferred\)$/.test(p.text || '') ? ' <span class="ifd-kind">inferred earlier</span>' : ''}} <span class="ifd-pill">${{_esc(p.stv)}}</span>
+        ${{p.papers && p.papers.length ? `<div class="ifd-src">from ${{_esc(p.papers.join(', '))}}</div>` : ''}}</div></div>`).join('');
+    body.innerHTML = `<div class="ifd-detail">
+      <div class="ifd-card"><div class="ifd-h">How it was inferred</div>${{steps || '<div class="ifd-muted">no premises recorded</div>'}}
+        <div class="ifd-result">⟹ <span class="ifd-ent">${{_esc(_nameOf(sel.from))}}</span><span class="ifd-rel">—[${{_esc(_words(sel._relation))}}]→</span><span class="ifd-ent">${{_esc(_nameOf(sel.to))}}</span>
+          <span class="ifd-pill">${{_esc(t.derived_stv)}}</span></div></div>
+      <div class="ifd-card"><div class="ifd-h">Rule</div><span class="ifd-kind">${{_kind(t)}}</span>
+        <div class="ifd-mono" style="margin-top:8px">${{_esc(t.rule)}}</div>
+        <div class="ifd-muted">${{_esc(t.meaning)}}</div><div class="ifd-muted">rule truth value <span class="ifd-pill">${{_esc(t.rule_stv)}}</span></div>
+        ${{t.question ? `<div class="ifd-muted">proved for the question: “${{_esc(t.question)}}”</div>` : ''}}</div></div>`;
+  }} else {{
+    body.innerHTML = rows.length ? rows.map((e, i) => {{ const t = e._trace || {{}};
+      return `<div class="ifd-row" onclick="focusEdge('${{e.id}}')"><span class="ifd-n">${{i + 1}}</span>
+        <span><span class="ifd-ent">${{_esc(_nameOf(e.from))}}</span><span class="ifd-rel">—[${{_esc(_words(e._relation))}}]→</span><span class="ifd-ent">${{_esc(_nameOf(e.to))}}</span></span>
+        <span class="ifd-kind">${{_kind(t)}}</span><span class="ifd-pill">${{_esc(t.derived_stv)}}</span></div>`; }}).join('')
+      : '<div class="ifd-muted" style="padding:10px">No inferred triples here.</div>';
+  }}
+  box.style.display = 'flex';
+}}
+function focusEdge(id) {{
+  const e = EDGES_DATA.find(x => String(x.id) === String(id));
+  if (!e) return;
+  _infSel = e.id;
+  renderInfTable(_infVia || (e._via === 'backward' ? 'backward' : 'forward'));
+  _showEdges([e], true);
+  network.selectEdges([e.id]);
+}}
+function backToList() {{ _infSel = null; renderInfTable(_infVia); _showEdges(_infEdges(_infVia), true); }}
+
 function filterByPaper(paperId) {{
   _focusedNode = null;
   updatePaperBadge(paperId);
+  _curPaper = paperId || '';
+  _updateChips();
+  if (_infVia) {{ showInferred(_infVia); return; }}
   if (!paperId) {{
     // Show all
     nodesDS.update(NODES_DATA.map(n => ({{id: n.id, hidden: false}})));
@@ -843,16 +1019,10 @@ let network;
 function initNetwork() {{
   const container = document.getElementById('network');
   network = new vis.Network(container, {{nodes: nodesDS, edges: edgesDS}}, {{
+  layout: {{improvedLayout: {'false' if big else 'true'}}},
   physics: {{
-    barnesHut: {{
-      gravitationalConstant: -12000,
-      centralGravity: 0.1,
-      springLength: 220,
-      springConstant: 0.04,
-      damping: 0.12,
-      avoidOverlap: 0.3
-    }},
-    stabilization: {{iterations: {'80' if fast_physics else '300'}, updateInterval: 25}}
+    {_solver}
+    stabilization: {{iterations: {'400' if big else '80' if fast_physics else '300'}, updateInterval: 50}}
   }},
   interaction: {{
     hover: true,
@@ -860,10 +1030,12 @@ function initNetwork() {{
     navigationButtons: true,
     keyboard: true,
     zoomView: true,
-    multiselect: false
+    multiselect: false,
+    hideEdgesOnDrag: {'true' if big else 'false'},
+    hideEdgesOnZoom: {'true' if big else 'false'}
   }},
   edges: {{
-    smooth: {{type: 'curvedCW', roundness: 0.2}},
+    smooth: {_smooth},
     scaling: {{
       label: {{
         enabled: true,
@@ -887,11 +1059,28 @@ function initNetwork() {{
   }}
 }});
 
-// Auto-fit all nodes after stabilization completes
-network.once('stabilizationIterationsDone', function() {{
-  network.fit({{ animation: {{ duration: 600, easingFunction: 'easeInOutQuad' }} }});
+// The graph appears once laid out, already fitted: no zoom in and out while the layout settles
+const _net = document.getElementById('network');
+_net.style.visibility = 'hidden';
+let _shown = false;
+const _wait = document.createElement('div');
+_wait.textContent = 'Laying out ' + NODES_DATA.length + ' nodes…';
+_wait.style.cssText = 'position:absolute;top:45%;width:100%;text-align:center;color:#8b949e;font-size:14px';
+_net.parentNode.appendChild(_wait);
+function _showGraph() {{
+  if (_shown) return;
+  _shown = true;
   network.setOptions({{ physics: {{ enabled: false }} }});
-}});
+  if (NODES_DATA.length > 400 && EDGES_DATA.some(e => e._inferred)) showReasoned();   // what PLN added, and why
+  else network.fit({{ animation: false }});
+  _wait.remove();
+  _net.style.visibility = 'visible';
+}}
+// Dragging a node pulls its neighbours along for a moment, so edges do not stretch across the graph
+network.on('dragStart', p => {{ if (p.nodes.length) network.setOptions({{ physics: {{ enabled: true }} }}); }});
+network.on('dragEnd', p => {{ if (p.nodes.length) setTimeout(() => network.setOptions({{ physics: {{ enabled: false }} }}), 1200); }});
+network.once('stabilizationIterationsDone', _showGraph);
+setTimeout(_showGraph, 15000);          // never stay hidden
 
 // ── Click node ──────────────────────────────────────────────────────────────
 let _focusedNode = null;
