@@ -43,10 +43,12 @@ def _not_an_entity(name: str, etype: str = "") -> str:
     words = name.lower().split()
     if words and words[-1] in _GROUP_HEADS:
         return "group of entities"
-    last = (re.split(r"[\s\-_/]+", name.lower().strip()) or [""])[-1]
+    parts = re.split(r"[\s\-_/]+", name.lower().strip()) or [""]
+    last = parts[-1]
     if last in _GROUP_HEADS:
         return "group of entities"
-    if last in _SET_HEADS and not (last.startswith("score") and etype == "CLINICAL_MEASUREMENT"):
+    symbol = len(parts) == 1 and etype in _MOLECULAR                     # a gene or protein symbol: SET, DEG…
+    if last in _SET_HEADS and not symbol and not (last.startswith("score") and etype == "CLINICAL_MEASUREMENT"):
         return "gene set, signature or score"
     return _non_canonical_reason(name, "")
 
@@ -71,7 +73,7 @@ def _organism(text: str) -> str:
 
 
 # A trailing parenthesis on a label line: "Inflammatory response (DisGeNET)".
-_TRAILING_PAREN = re.compile(r"\s*\([^()]{2,30}\)\s*$")
+_TRAILING_PAREN = re.compile(r"\s*\([^()+\-−±]{2,30}\)\s*$")    # not a marker like "(CD8+)" or "(CD8−)"
 # A duration or time point written with a name: "5 days RTD-1", "RTD-1 24 h", "day 3 PIA".
 _TIME = r"(?:day|week|month)\s*\d+|\d+(?:\.\d+)?\s*-?\s*(?:h|hr|hrs|hours?|d|days?|wk|wks|weeks?|mo|months?|min|mins|minutes?)"
 _TIME_IN_NAME = re.compile(rf"^\s*({_TIME})\b\s+|\s+({_TIME})\s*$", re.I)
@@ -79,8 +81,10 @@ _TIME_IN_NAME = re.compile(rf"^\s*({_TIME})\b\s+|\s+({_TIME})\s*$", re.I)
 
 def _tags_label_convention(ocr: str) -> bool:
     """Whether the figure labels its items with a trailing source in brackets ('X (GO)', 'Y (MSigDB)'):
-    three or more label lines end that way, so a trailing bracket on a name is a source, not part of it."""
-    return sum(1 for line in (ocr or "").splitlines() if _TRAILING_PAREN.search(line)) >= 3
+    three or more different label lines end that way, so a trailing bracket on a name is a source, not part of
+    it. Lines OCR repeats (axis scales, legends read twice) count once."""
+    lines = {line.strip() for line in (ocr or "").splitlines() if _TRAILING_PAREN.search(line)}
+    return len(lines) >= 3
 
 
 def _clean_name(name: str, tagged: bool = False) -> str:
@@ -132,7 +136,11 @@ def _time_out_of_name(r: dict) -> dict:
 
 # Analyses whose results are associations (an over-represented set, motif or heritability), and ones that
 # predict activity from expression (upstream regulators, z-scores): both are predicted, not measured.
-_ASSOCIATION_ANALYSIS = re.compile(r"enrich|over-?represent|\bmotif|heritab|\bldsc\b|\bgsea\b|gene[- ]set", re.I)
+# "motif" only as an analysis (motif analysis, enriched motifs), not in a name ("C-C motif chemokine 7").
+_ASSOCIATION_ANALYSIS = re.compile(
+    r"enrich|over-?represent|heritab|\bldsc\b|\bgsea\b|gene[- ]set"
+    r"|\bmotifs?\s+(?:analysis|enrichment|scan|search|discovery|logo|hits?|occurrence)"
+    r"|\b(?:enriched|known|de novo|top)\s+(?:\w+\s+)?motifs?\b", re.I)
 _ACTIVITY_PREDICTION = re.compile(r"upstream regulator|z-?score|predicted (?:activ|inhib)|\bipa\b", re.I)
 
 
@@ -141,7 +149,9 @@ def _association_if_enrichment(rel: BiologicalRelation) -> BiologicalRelation:
     the model gave for it becomes associates_with, predicted. Activity predicted from expression keeps its
     relation and is marked predicted."""
     why = rel.reasoning or ""
-    grouped = any(re.search(rf"\b(?:module|cluster|gene[- ]set|program)\s+{re.escape(n)}\b", why, re.I)
+    group = r"(?:module|cluster|gene[- ]set|program)"
+    grouped = any(re.match(rf"{group}\b", n, re.I)                     # the name already says it: "Module M2"
+                  or re.search(rf"\b{group}\s+{re.escape(n)}\b", why, re.I)   # or the reading does: "module M2"
                   for n in (rel.subject_name, rel.object_name))     # an edge to a gene module is an association
     if not (_ASSOCIATION_ANALYSIS.search(why) or grouped):
         return rel.model_copy(update={"evidence": "predicted"}) if _ACTIVITY_PREDICTION.search(why) else rel

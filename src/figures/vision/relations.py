@@ -169,8 +169,10 @@ def _chunk(fig: dict, out: dict, rels: list, template: dict, index: int, sentenc
                        "file": fig["path"], "kind": out["kind"]}}
 
 
-def figure_results(document_id: str, template: dict, first_index: int, log=None, paper_text: str = "") -> tuple:
-    """([ExtractionResult], [chunk]) for every figure that shows relations."""
+def figure_results(document_id: str, template: dict, first_index: int, log=None, paper_text: str = "",
+                   failed: list | None = None) -> tuple:
+    """([ExtractionResult], [chunk]) for every figure that shows relations. failed, when given, collects the
+    figures that could not be read (image or model error), so a caller can tell a partial read apart."""
     log = log or (lambda m: None)
     figs = _figures(document_id)
     if not figs:
@@ -195,6 +197,8 @@ def figure_results(document_id: str, template: dict, first_index: int, log=None,
         name = fig.get("label") or fig["fig_id"]
         if out is None:
             log(f"  {name}: could not be read")
+            if failed is not None:
+                failed.append(name)
             continue
         rels = []
         for panel, rel in out["relations"]:
