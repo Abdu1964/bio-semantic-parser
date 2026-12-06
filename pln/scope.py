@@ -32,6 +32,21 @@ def species_compatible(a: str, b: str) -> bool:
     return not ta or not tb or ta in lb or tb in la
 
 
+def types_fit(relation: str, subject_type: str, object_type: str) -> bool:
+    """Whether the entities' types fit the relation's Biolink domain and range ('expressed_in' needs a gene or
+    gene product subject and an anatomical object). An unknown type, relation or schema is no conflict."""
+    try:
+        from src.schema.biolink_generated import ANCESTORS, DOMAIN_RANGE, ENTITY_CLASS
+    except ImportError:
+        return True
+    domain, range_ = DOMAIN_RANGE.get(relation, ("", ""))
+
+    def fits(etype: str, required: str) -> bool:
+        cls = ENTITY_CLASS.get(str(etype or "").upper())
+        return not required or not cls or required in ANCESTORS.get(cls, [cls])
+    return fits(subject_type, domain) and fits(object_type, range_)
+
+
 def discount(confidence: float, weight: float) -> float:
     """Confidence when each source counts as `weight` of one: PLN's evidence count n = c/(1−c) is scaled
     by the weight and turned back into a confidence."""

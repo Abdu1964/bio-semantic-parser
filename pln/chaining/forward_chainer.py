@@ -108,6 +108,8 @@ class ForwardChainer:
         self.contested: set[str] = set()     # facts papers both state and deny: truth values revised
         self.species: dict[str, set] = {}    # fact name → organisms its papers state it for
         self.compatible = None               # (species a, species b) → may they be combined; None: always
+        self.entity_type = lambda term: ''   # entity symbol → its type ('gene', 'disease'…), set by PLNModule
+        self.type_fits = None                # (relation, subject type, object type) → fits; None: always
         self._derived_atoms: list[str] = []
         self._derivations: dict[str, dict] = {}
         self.materialized = False                             # derived once; also when nothing follows
@@ -150,6 +152,12 @@ class ForwardChainer:
     def uses_negative(self, proof: str) -> bool:
         """Whether a proof rests on a negative finding: 'A does not bind B' says nothing about what follows."""
         return bool(self.negative) and bool(self.negative & set(re.findall(r'[A-Za-z0-9_]+', proof)))
+
+    def wrong_types(self, predicate: str, subject: str, obj: str) -> bool:
+        """Whether an inferred triple's entities fall outside its relation's Biolink domain or range, i.e. a rule
+        fired on the wrong kinds of entities ('expressed_in' concluded for a disease)."""
+        rel = re.sub(r'(?<!^)(?=[A-Z])', '_', predicate).lower()
+        return bool(self.type_fits) and not self.type_fits(rel, self.entity_type(subject), self.entity_type(obj))
 
     def mixes_species(self, proof: str) -> bool:
         """Whether a proof combines facts from organisms outside each other's lineage (a rat fact with a human
@@ -263,7 +271,7 @@ class ForwardChainer:
                 proof, p, s, o, sv, cv = parsed
                 parts = _proof_parts(proof)
                 if (not parts or (p, s, o) in known or s == o or self.uses_negative(proof)
-                        or self.mixes_species(proof)):
+                        or self.mixes_species(proof) or self.wrong_types(p, s, o)):
                     continue
                 key = (p, s, o)
                 if key not in best or cv > best[key][4]:

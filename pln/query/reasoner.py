@@ -120,7 +120,8 @@ class PLNReasoner:
 
         answers = [a for a in (self._parse_proof(p) for p in proofs if p) if a
                    and not (a['inferred'] and (self._forward.uses_negative(a['proof'])      # no rule over a "does not"
-                                               or self._forward.mixes_species(a['proof'])))]   # nor across organisms
+                                               or self._forward.mixes_species(a['proof'])      # nor across organisms
+                                               or self._forward.wrong_types(a['predicate'], a['subject'], a['object'])))]
         if filters:
             kept = [a for a in answers if all(a[role] in allowed for role, allowed in filters.items())]
             log('Filter', f"kept {len(kept)} of {len(answers)} answer(s) about the matched entities",

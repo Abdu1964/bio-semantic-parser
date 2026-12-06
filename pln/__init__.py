@@ -46,11 +46,13 @@ class PLNModule:
         from pln.query.reasoner        import PLNReasoner
         from pln.writer.pln_writer     import PLNWriter
 
-        from pln.scope import species_compatible
+        from pln.scope import species_compatible, types_fit
         self._adapter  = MeTTaAdapter(confidence=self._cfg.min_confidence,
                                       weights={'predicted': self._cfg.predicted_weight, 'cited': self._cfg.cited_weight})
         self._forward  = ForwardChainer(self._cfg)
         self._forward.compatible = species_compatible
+        self._forward.type_fits = types_fit
+        self._forward.entity_type = lambda term: self._adapter.entities.get(term, {}).get('type', '')
         self._resolver = IdentityResolver(self._cfg)
         self._writer   = PLNWriter()
 

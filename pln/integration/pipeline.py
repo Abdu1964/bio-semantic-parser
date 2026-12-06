@@ -1,5 +1,9 @@
-"""PLN in the pipeline (ENABLE_PLN=true): Layer 8 loads the paper's facts into a PeTTaChainer atomspace,
-forward-chains with the schema and learned rules, and writes the paper's PLN page to run/pln/."""
+"""Orchestrates the execution of PLN reasoning within Layer 8 of the Bio-Semantic Parser.
+ It loads a paper's knowledge graph facts and metadata,performs reasoning through PLNModule,
+saves inferred facts, generates an interactive HTML visualization, and returns the results.
+
+
+"""
 from __future__ import annotations
 from pathlib import Path
 

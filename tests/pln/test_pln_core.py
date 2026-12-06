@@ -234,8 +234,12 @@ def test_rules_are_learned_from_repeated_patterns():
         if i < 9:
             facts.append(("Treats", f"d{i}", f"x{i}"))
     rules = {r["name"]: r for r in mine_rules(facts, min_support=2)}
-    assert rules["mined_Inhibits_Causes_Treats"]["stv"] == "(STV 0.9000 0.9091)"
+    # PCA: d9 treats nothing known, so its case is unknown, not a miss → 9 of 9
+    assert rules["mined_Inhibits_Causes_Treats"]["stv"] == "(STV 1.0000 0.9000)"
     assert not any(r.startswith("mined_Treats") for r in rules)         # nothing seen often enough
+    facts.append(("Treats", "d9", "y9"))                                # d9 is known to treat something else
+    rules = {r["name"]: r for r in mine_rules(facts, min_support=2)}
+    assert rules["mined_Inhibits_Causes_Treats"]["stv"] == "(STV 0.9000 0.9091)"   # now a miss → 9 of 10
 
 
 @needs_petta
@@ -253,3 +257,26 @@ def test_new_facts_rederive_only_what_they_affect(papers, tmp_path, monkeypatch)
     pln.inferred()
     assert "PartOf" not in pln._forward.last_derived                     # untouched by an unrelated relation
     assert any("(PartOf mesh_d1 mesh_d3)" in a for a in pln.inferred())  # earlier results kept
+
+
+def test_ro_property_chains_become_schema_rules(monkeypatch):
+    import src.schema.biolink_generated as schema
+    from pln.rules.schema_rules import schema_rules
+    monkeypatch.setattr(schema, "CHAINS", [("expressed_in", "part_of", "expressed_in")])
+    rules = {r["name"]: r for r in schema_rules({"ExpressedIn", "PartOf"})}
+    chain = rules["schema_chain_expressed_in_part_of_expressed_in"]
+    assert chain["text"] == "(Implication (And (ExpressedIn $a $b) (PartOf $b $c)) (ExpressedIn $a $c))"
+    assert chain["stv"] == "(STV 1.0 1.0)"                               # true by RO's definition
+    assert not any(n.startswith("schema_chain") for n in {r["name"] for r in schema_rules({"PartOf"})})
+
+
+def test_inferred_triples_must_fit_the_relations_domain_and_range():
+    from pln.scope import types_fit
+    from pln.chaining.forward_chainer import ForwardChainer
+    from pln.config import PLNConfig
+    assert types_fit("expressed_in", "gene", "tissue")
+    assert not types_fit("expressed_in", "disease", "tissue")            # a disease is not a gene or gene product
+    assert types_fit("expressed_in", "", "tissue")                       # unknown type: no conflict
+    fc = ForwardChainer(PLNConfig())
+    fc.type_fits, fc.entity_type = types_fit, {"d1": "disease", "g1": "gene", "t1": "tissue"}.get
+    assert fc.wrong_types("ExpressedIn", "d1", "t1") and not fc.wrong_types("ExpressedIn", "g1", "t1")
