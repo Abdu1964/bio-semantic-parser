@@ -77,6 +77,9 @@ def generate_json(result: ReasoningResult) -> dict:
                 'inferred':   a.get('inferred', False),
                 'negated':    a.get('negated', False),
                 'contested':  a.get('contested', False),
+                'species':    a.get('species', []),
+                'tissue':     a.get('tissue', []),
+                'condition':  a.get('condition', []),
                 'proof':      a.get('proof', ''),
             }
             for a in result.answers
