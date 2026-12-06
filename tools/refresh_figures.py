@@ -28,11 +28,6 @@ def _staging_db(safe_id: str, output_format: str) -> Path:
 
 def refresh(safe_id: str, output_format: str = "both", dry_run: bool = False) -> dict:
     from src.figures.vision.relations import figure_results
-    from src.postextraction import staging
-    from src.postextraction.postextractor import process as postprocess
-    from src.postextraction.cross_chunk_linking import link_within_paper
-    from src.pipeline_checkpoint import clear_substeps_from
-    from src.schema.pydantic_model import ExtractionResult
 
     ck = Path("data/checkpoints") / safe_id
     tagged = json.loads((ck / "layer4_annotated.json").read_text(encoding="utf-8"))
@@ -59,6 +54,33 @@ def refresh(safe_id: str, output_format: str = "both", dry_run: bool = False) ->
         raise RuntimeError(f"{len(failed)} figure(s) could not be read ({', '.join(failed)}); nothing changed")
     if dry_run:
         return summary
+
+    # the staging DB and checkpoints change only if the refresh succeeds: copies are restored on any failure
+    import shutil
+    backup = {p: p.with_name(p.name + ".refresh-bak") for p in
+              [staging_db] + [ck / n for n in ("layer6_results.json", "layer6_figure_chunks.json", "layer7_processed.json")]
+              if p.exists()}
+    for p, b in backup.items():
+        shutil.copy2(p, b)
+    try:
+        return _replace(ck, safe_id, doc_id, tagged, text_chunks, text_results, processed, old_fig,
+                        fig_results, fig_chunks, staging_db, output_format, summary)
+    except Exception:
+        for p, b in backup.items():
+            shutil.copy2(b, p)
+        raise
+    finally:
+        for b in backup.values():
+            b.unlink(missing_ok=True)
+
+
+def _replace(ck, safe_id, doc_id, tagged, text_chunks, text_results, processed, old_fig,
+             fig_results, fig_chunks, staging_db, output_format, summary) -> dict:
+    from src.postextraction import staging
+    from src.postextraction.postextractor import process as postprocess
+    from src.postextraction.cross_chunk_linking import link_within_paper
+    from src.pipeline_checkpoint import clear_substeps_from
+    from src.schema.pydantic_model import ExtractionResult
 
     # 2. the old figure facts leave the staging DB, except rows a text fact states (matched by triple, since
     #    Layer 8 may have merged a text fact into a figure row after the checkpoint saved its ID)
