@@ -3,11 +3,12 @@
 // Each figure image on the page → {src, label, facts[]}, grouped by image
 UI2.collectFigures = () => {
   const figs = new Map();
+  if (!document.getElementById('output')?.classList.contains('show')) return [];   // reset: the last paper's figures are stale
   document.querySelectorAll('#review-cards img, #figure-auto-section img').forEach(img => {
     const block = img.closest('div');                                   // the "Read from figure — …" box
     const head = block && block.firstElementChild ? block.firstElementChild.textContent : '';
     const label = head.replace(/^\s*Read from figure\s*[—-]\s*/i, '').trim() || 'Figure';
-    const card = img.closest('[id^="rc-"]') || img.closest('details');
+    const card = img.closest('#review-cards > div[id^="rc-"]') || img.closest('details');   // the card, not its rc-body-N
     const fact = card ? (card.querySelector('summary, [onclick^="toggleReviewCard"]') || card).textContent.replace(/\s+/g, ' ').trim() : '';
     const entry = figs.get(img.src) || { src: img.src, label, facts: [] };
     if (fact && !entry.facts.includes(fact)) entry.facts.push(fact.slice(0, 220));
@@ -19,7 +20,7 @@ UI2.collectFigures = () => {
 // Gallery section above the human review, collapsible
 UI2.renderGallery = () => {
   const figs = UI2.collectFigures();
-  if (!UI2.changed('gallery', figs.map(f => [f.src, f.facts.length]))) return;
+  if (!UI2.changed('gallery', figs.map(f => [f.src, f.label, f.facts]))) return;
   let sec = document.getElementById('ui2-figs');
   if (!figs.length) { sec && sec.remove(); return; }
   if (!sec) {

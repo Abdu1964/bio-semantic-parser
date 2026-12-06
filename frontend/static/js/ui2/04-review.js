@@ -15,13 +15,16 @@ UI2.REASONS = {
 
 UI2.reasonOf = card => {
   const text = card.textContent.toLowerCase();
-  if (text.includes('contradiction')) return 'contradiction';
-  if (text.includes('unlikely or disputed')) return 'doubtful';
+  const gate = (card.dataset.gate || '').toLowerCase();                 // the gate's own reason, not shown on the card
+  if (card.dataset.contradiction === '1' || gate.includes('contradict') || text.includes('contradiction')) return 'contradiction';
+  if (gate.includes('unlikely or disputed') || text.includes('unlikely or disputed')) return 'doubtful';
   if (card.querySelector('img') || text.includes('read from figure')) return 'figure';
   return { 'ID?': 'missing_id', REJECT: 'rejected', REVIEW: 'needs_review', SKIPPED: 'not_validated' }[card.dataset.verdict] || 'other';
 };
 
 UI2.reviewCards = () => [...document.querySelectorAll('#review-cards > div[id^="rc-"]')];
+// Cards still waiting: an approved or rejected card stays on the page, disabled
+UI2.pendingCards = () => UI2.reviewCards().filter(c => c.style.pointerEvents !== 'none');
 
 UI2._filter = { reason: 'all', query: '' };
 
@@ -93,7 +96,7 @@ UI2.wrapReviewSection = () => {
   const title = sec.firstElementChild;
   const body = UI2.el('div', { id: 'ui2-review-body' });
   body.append(document.getElementById('review-cards'));
-  const head = UI2.sectionHeader('⚠ Human review', UI2.reviewCards().length, body, '#fbbf24');
+  const head = UI2.sectionHeader('⚠ Human review', UI2.pendingCards().length, body, '#fbbf24');
   head.id = 'ui2-review-head';
   title.replaceWith(head);
   head.after(body);
@@ -101,7 +104,7 @@ UI2.wrapReviewSection = () => {
 
 UI2.updateReviewCount = () => {
   const badge = document.querySelector('#ui2-review-head .ui2-badge');
-  if (badge) badge.textContent = String(UI2.reviewCards().length);
+  if (badge) badge.textContent = String(UI2.pendingCards().length);
 };
 
 // Animated toggle and approve / reject feedback, on top of the existing handlers
@@ -117,7 +120,11 @@ UI2.hookReviewHandlers = () => {
     card && card.classList.add('ui2-acting');
     try { return await original(idx, btn, action); }
     finally {
-      if (card) { card.classList.remove('ui2-acting'); card.classList.add(action === 'approve' ? 'ui2-done-ok' : 'ui2-done-bad'); }
+      if (card) {
+        card.classList.remove('ui2-acting');
+        if (card.style.pointerEvents === 'none')                         // the original disables the card only on success
+          card.classList.add(action === 'approve' ? 'ui2-done-ok' : 'ui2-done-bad');
+      }
       UI2.updateReviewCount();
     }
   };

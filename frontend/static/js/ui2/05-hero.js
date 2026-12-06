@@ -33,7 +33,7 @@ UI2.heroTiles = () => {
   const tiles = [
     { label: 'Facts in the KG', value: d.neo4j_edges ?? d.metta_edges, sub: `${d.neo4j_nodes ?? d.metta_nodes ?? 0} entities`,
       color: '#00c9b1', open: () => UI2.openCard('Paper Graph') },
-    { label: 'Waiting for review', value: UI2.reviewCards().length, sub: 'click to review',
+    { label: 'Waiting for review', value: UI2.pendingCards().length, sub: 'click to review',
       color: '#fbbf24', open: () => UI2.scrollTo('review-section') },
     { label: 'Precision', value: pct(d.paper_precision), suffix: '%', sub: 'facts the paper states', color: '#38bdf8',
       open: () => UI2.openMetric('precision', 'Precision — how it is calculated') },

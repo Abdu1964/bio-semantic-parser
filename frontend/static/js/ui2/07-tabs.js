@@ -3,7 +3,7 @@
 
 UI2.TABS = [
   { key: 'review',  label: 'Human review', icon: '⚠', color: '#fbbf24', ids: ['review-section'],
-    count: () => UI2.reviewCards().length },
+    count: () => UI2.pendingCards().length },
   { key: 'figures', label: 'Figures',      icon: '🖼', color: '#a855f7', ids: ['ui2-figs', 'figure-auto-section'],
     count: () => UI2.collectFigures().length },
   { key: 'verify',  label: 'Verification', icon: '✓', color: '#4ade80', ids: ['ver-content'], count: () => null },
@@ -43,7 +43,11 @@ UI2.renderTabs = () => {
   const out = document.getElementById('output');
   const ready = out && out.classList.contains('show') ? UI2.TABS.filter(UI2._tabReady) : [];
   const counts = ready.map(t => t.count());
-  if (!UI2.changed('tabs', [ready.map(t => t.key), counts, UI2.dockAvailable()])) return;
+  if (!UI2.changed('tabs', [ready.map(t => t.key), counts, UI2.dockAvailable()])) {
+    // same tabs, but a section may have been rebuilt (the figure list is) without its hidden class
+    if (ready.length && UI2._tab) UI2.TABS.forEach(t => UI2._tabNodes(t).forEach(n => n.classList.toggle('ui2-off', t.key !== UI2._tab)));
+    return;
+  }
   document.getElementById('ui2-tabs')?.remove();
   document.body.classList.toggle('ui2-tabbed', ready.length > 0);
   if (!ready.length) {

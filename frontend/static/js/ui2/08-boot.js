@@ -16,6 +16,9 @@ UI2.boot = () => {
   UI2.hookReviewHandlers();
   UI2.figureClicks();
   UI2.hookCardClicks();
+  const counter = window._refreshVerificationCounter;   // after a review action the stats poll updates the data, not the page
+  if (typeof counter === 'function')
+    window._refreshVerificationCounter = (...a) => { counter(...a); UI2.refreshResults(); };
   ['out-cards', 'review-cards', 'review-section', 'pln-cards'].forEach(id => UI2.watch(document.getElementById(id), UI2.refreshResults));
   const host = document.getElementById('review-section')?.parentNode;          // the auto-added figure list lands here
   UI2.watch(host, UI2.refreshResults, 300, false);
