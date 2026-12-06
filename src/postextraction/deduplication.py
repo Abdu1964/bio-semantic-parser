@@ -100,9 +100,10 @@ def evidence_confidence(n: int) -> float:
 
 def revise_strength(old: float, old_n: int, new: float, new_sources: int) -> float:
     """Strength after a triple arrives again. New sources add evidence: the count-weighted mean of the
-    scores (PLN revision). The same source again keeps its better-supported score."""
+    scores (PLN revision). The same source again: with only that source, its better-supported score; with
+    several, the mean stays, since one source's score must not replace what all of them give."""
     if new_sources <= 0:
-        return max(old, new)
+        return max(old, new) if old_n <= 1 else old
     return round((old * old_n + new * new_sources) / (old_n + new_sources), 4)
 
 
@@ -176,7 +177,9 @@ def deduplicate(record: dict) -> dict:
         ))
         conn.commit()
         conn.close()
-        return {**record, "is_duplicate": True,  "triple_id": existing["id"]}
+        # the paper's exports carry the evidence the store now holds; 'confidence' stays this paper's score
+        return {**record, "is_duplicate": True, "triple_id": existing["id"],
+                "evidence_count": n_total, "evidence_confidence": evidence_confidence(n_total)}
 
     cursor = conn.execute("""
         INSERT INTO triples

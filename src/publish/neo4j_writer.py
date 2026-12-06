@@ -244,6 +244,8 @@ CALL apoc.periodic.iterate(
      MATCH (target:{target_type} {{id: row.target_id}})
      CREATE (source)-[r:{relation}]->(target)
      SET r.confidence         = toFloat(row.confidence),
+         r.evidence_count     = toInteger(row.evidence_count),
+         r.evidence_confidence = toFloat(row.evidence_confidence),
          r.negated            = row.negated,
          r.species            = row.species,
          r.tissue             = row.tissue,
