@@ -53,7 +53,7 @@ async function _plnLoadOverview() {
     _plnRenderHistory();
     forms.innerHTML = `<div class="pb-label">Questions from the loaded facts</div>`
       + (d.questions || []).map(q => `<span title="${esc(q.predicate)} · ${q.facts} fact(s)"
-           onclick="_plnAsk(${JSON.stringify(q.question).replace(/"/g, '&quot;')})">${esc(q.question)}</span>`).join('');
+           onclick="_plnAsk(${esc(JSON.stringify(q.question))})">${esc(q.question)}</span>`).join('');
   } catch (e) { stats.textContent = `Error: ${e.message}`; }
 }
 
@@ -85,7 +85,7 @@ function _plnRenderHistory() {
   const el = document.getElementById('pln-hist');
   if (!el) return;
   el.innerHTML = _plnHistory.length ? `<div class="pb-label">Asked</div>` + _plnHistory.map(h =>
-    `<div onclick="_plnAsk(${JSON.stringify(h.q).replace(/"/g, '&quot;')})"><span>${esc(h.q)}</span><b>${h.secs}</b></div>`).join('') : '';
+    `<div onclick="_plnAsk(${esc(JSON.stringify(h.q))})"><span>${esc(h.q)}</span><b>${h.secs}</b></div>`).join('') : '';
 }
 
 function _plnAsk(q) {

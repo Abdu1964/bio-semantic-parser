@@ -199,7 +199,8 @@ def _write_pln_page(pln, run_dirs: list[Path], out: Path) -> None:
         seen.add((sid, rel, tid))
         d, bw = derivations.get(proof) or {}, backward.get((pred, a, b))
         rule = d.get("rule") or (bw or {}).get("rule", "")
-        names = (_proof_parts(d.get("proof", "")) or ("", []))[1] if d else (bw or {}).get("premises", [])
+        names = (_proof_parts(d.get("proof", "")) or ("", []))[1] if d else \
+            ((bw or {}).get("premise_proofs") or (_proof_parts((bw or {}).get("proof", "")) or ("", []))[1])
         prem = ([premise(n, d.get(f"premise{i + 1}", ""), d.get(f"premise{i + 1}_stv", "")) for i, n in enumerate(names[:2])]
                 if d else [premise(n, pln._forward.premise_label(n)) for n in names])
         trace = {"rule": rule, "meaning": meaning.get(rule, ""),

@@ -92,20 +92,22 @@ def _term(expr: str) -> tuple[str, str]:
 
 def _facts(path: Path) -> list[dict]:
     """One record per fact in an edge file: relation, subject, object and the lines about it ({'negated': 'True',
-    'species': 'Homo sapiens', …}). A line whose subject is itself a fact is about that fact."""
-    facts, about = [], {}
+    'species': 'Homo sapiens', …}). A line whose subject is itself a fact is about that fact's latest occurrence,
+    so a finding and its negation written in one file keep their own lines."""
+    facts, latest = [], {}
     for expr in _collect_exprs(path.read_text(encoding="utf-8").splitlines()):
         t = _parse_triple(expr)
         if not t:
             continue
         pred, subj, obj = t
         if subj.startswith('(') and _parse_triple(subj):
-            about.setdefault(subj, {})[pred] = obj.strip('"')
+            if subj in latest:
+                latest[subj]['meta'][pred] = obj.strip('"')
         else:
-            facts.append({'expr': expr, 'pred': pred, 'subj': subj, 'obj': obj})
-    for f in facts:
-        f['meta'] = about.get(f['expr'], {})
-        f['name'] = _make_atom_name(f['pred'], _id_key(_term(f['subj'])[1]), _id_key(_term(f['obj'])[1]))
+            f = {'expr': expr, 'pred': pred, 'subj': subj, 'obj': obj, 'meta': {},
+                 'name': _make_atom_name(pred, _id_key(_term(subj)[1]), _id_key(_term(obj)[1]))}
+            facts.append(f)
+            latest[expr] = f
     return facts
 
 
@@ -178,7 +180,9 @@ class MeTTaAdapter:
         for f in _facts(Path(path)):
             m = f['meta']
             negated = m.get('negated', 'False').lower() == 'true'
-            strength = 0.0 if negated else float(m.get('strength', self.default_strength))
+            strength = float(m.get('strength', self.default_strength))
+            if negated:                                                # the finding's score, read as "does not hold"
+                strength = 1.0 - strength if 'strength' in m else 0.0
             confidence = float(m.get('confidence', self.confidence))
             key = (f['pred'].lower(), _id_key(_term(f['subj'])[1]), _id_key(_term(f['obj'])[1]), negated)
             if truth and key in truth:
@@ -252,7 +256,7 @@ class MeTTaAdapter:
     def _db_stv(row) -> tuple[float, float]:
         """Strength = the fact's 5-channel score (1 − score for a negative finding); confidence = the store's
         per-triple evidence confidence, or N/(N+1) over its sources for a store without it."""
-        score = float(row["confidence"] or 0.5)
+        score = float(row["confidence"]) if row["confidence"] is not None else 0.5     # 0 is a real score
         s = 1.0 - score if MeTTaAdapter._negated(row) else score
         if "evidence_confidence" in row.keys() and row["evidence_confidence"] is not None:
             return s, float(row["evidence_confidence"])
@@ -268,17 +272,21 @@ class MeTTaAdapter:
                 self._db_stv(r) for r in self._db_rows(staging_db)}
 
     def db_to_atoms(self, staging_db: str | Path) -> list[str]:
-        """Atoms from a staging DB, for runs without MeTTa files."""
+        """Atoms from a staging DB, for runs without MeTTa files: entities by ontology ID, as when loading MeTTa
+        (a fact without an ID uses its name)."""
         from pln.scope import discount
         atoms = []
         for r in self._db_rows(staging_db):
             s, c = self._db_stv(r)
             col = lambda k: r[k] if k in r.keys() else ''
             c = discount(c, self._weight(col('evidence'), col('source')))
-            subj = f"({str(r['subject_type']).lower()} {_name_slug(r['subject_name'])})"
-            obj  = f"({str(r['object_type']).lower()} {_name_slug(r['object_name'])})"
-            name = _make_atom_name(r["relation"], _name_slug(r["subject_name"]), _name_slug(r["object_name"]))
+            sid = str(col('subject_id') or _name_slug(r['subject_name']))
+            oid = str(col('object_id') or _name_slug(r['object_name']))
+            names = {sid: r['subject_name'], oid: r['object_name']}
+            atom = self._make_atom(r["relation"], f"({str(r['subject_type']).lower()} {sid})",
+                                   f"({str(r['object_type']).lower()} {oid})", s, c, names)
+            name = _make_atom_name(r["relation"], _id_key(sid), _id_key(oid))
             self.polarity.setdefault(name, set()).add('-' if self._negated(r) else '+')
             self._note_scope(name, col('species'), col('tissue'), col('condition'))
-            atoms.append(f"(: {name} ({_pascal(r['relation'])} {subj} {obj}) (STV {s:.3f} {c:.3f}))")
+            atoms.append(atom)
         return atoms

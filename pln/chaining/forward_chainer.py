@@ -1,6 +1,7 @@
 """Forward chaining over the facts and the rules (from the schema and learned from the facts). PeTTaChainer derives each rule's conclusions
 (PLN truth formulas, multi-step chains, proofs); derived atoms are kept apart from the KB so
 later queries do not count them twice."""
+import itertools
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -65,6 +66,33 @@ def _proof_parts(proof: str):
     return rule, premises
 
 
+_KB_IDS = itertools.count(1)
+
+
+class _ScopedKB:
+    """A PeTTaChainer whose statement names carry a prefix of their own. The pinned PeTTaChainer removes a
+    statement by name from every knowledge base in the process, and per-paper and all-papers atomspaces share
+    fact and rule names; the prefix keeps a removal in one from deleting the other's. Callers see plain names."""
+
+    def __init__(self, handler):
+        self._h, self._tag = handler, f"kb{next(_KB_IDS)}__"
+
+    def _tagged(self, atom: str) -> str:
+        return re.sub(r'^\(:\s+(\S+)', lambda m: f"(: {self._tag}{m.group(1)}", atom.strip(), count=1)
+
+    def add_atom(self, atom: str, *a, **k):
+        return self._h.add_atom(self._tagged(atom), *a, **k)
+
+    def remove_statement(self, name: str):
+        return self._h.remove_statement(self._tag + name)
+
+    def query(self, *a, **k):
+        return [str(r).replace(self._tag, '') for r in (self._h.query(*a, **k) or [])]
+
+    def __getattr__(self, attr):
+        return getattr(self._h, attr)
+
+
 class ForwardChainer:
     """PeTTaChainer KB with rule-based derivation of every rule conclusion."""
 
@@ -91,7 +119,7 @@ class ForwardChainer:
         if self._handler is not None:
             return
         from pettachainer.pettachainer import PeTTaChainer
-        self._handler = PeTTaChainer()
+        self._handler = _ScopedKB(PeTTaChainer())
 
     def load_atoms(self, atoms: list[str]) -> None:
         """Add fact atoms to the atomspace."""
@@ -212,6 +240,7 @@ class ForwardChainer:
         self._stale, self.materialized = set(), True
         self.last_derived = todo
         if not todo:
+            self._flatten()                                   # a conclusion may have lost its last rule above
             return
         n = steps if steps is not None else self._cfg.forward_steps
         known = set()
@@ -252,6 +281,10 @@ class ForwardChainer:
                     'derived_s': sv, 'derived_c': cv, 'proof': proof,
                 }))
             self._by_pred[pred] = found
+        self._flatten()
+
+    def _flatten(self) -> None:
+        """The derived atoms and their derivations, from the per-conclusion results."""
         self._derived_atoms = [a for found in self._by_pred.values() for _, a, _ in found]
         self._derivations = {n: d for found in self._by_pred.values() for n, _, d in found}
 

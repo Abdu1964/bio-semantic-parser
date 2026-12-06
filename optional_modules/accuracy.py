@@ -47,6 +47,7 @@ def run(
     f1        = eval_metrics.get("f1",        0.0)
 
     return {
+        **vresult,                       # Layer 8 reads pct, partial, mismatch, unverifiable and results from it
         "precision":   round(float(precision), 4),
         "recall":      round(float(recall),    4),
         "f1":          round(float(f1),        4),

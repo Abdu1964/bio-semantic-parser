@@ -233,7 +233,7 @@ async function _loadUnifiedPLNInline(selectedPaper) {
         <div style="display:flex;gap:12px;flex:1;min-height:0">
           <iframe id="upln-iframe" src="${src}"
             style="flex:1;border:1px solid #30363d;border-radius:8px;min-height:0;background:#0d1117"
-            onload="try{const w=this.contentWindow;const pid=document.getElementById('upln-paper-sel')?.value||'';setTimeout(()=>{try{if(pid&&typeof w.filterByPaper==='function')w.filterByPaper(pid);else if(w.net&&typeof w.net.fit==='function')w.net.fit();}catch(e){}},600);}catch(e){}"></iframe>
+            onload="try{const w=this.contentWindow;const pid=document.getElementById('upln-paper-sel')?.value||'';setTimeout(()=>{try{if(pid&&typeof w.filterByPaper==='function')w.filterByPaper(_plnPaperLabel(w,pid));else if(w.net&&typeof w.net.fit==='function')w.net.fit();}catch(e){}},600);}catch(e){}"></iframe>
           <div id="upln-query-panel" style="width:320px;flex-shrink:0;display:flex;flex-direction:column;gap:8px">
             <div style="color:#a855f7;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em">PLN Query${selectedPaper?' — Paper':' — Unified'}</div>
             <div style="display:flex;gap:6px">
@@ -267,13 +267,28 @@ async function _loadUnifiedPLNInline(selectedPaper) {
   }
 }
 
+// The graph filters by its paper label; the dropdown gives a run folder (timestamp + the paper's safe ID)
+function _plnPaperLabel(w, runId) {
+  if (!runId) return '';
+  const key = runId.replace(/^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}_/, '');
+  const safe = s => String(s).trim().replace(/[\/:]/g, '_');
+  try {
+    for (const e of w.eval('EDGES_DATA')) {
+      const p = e._paper || '';
+      const ids = p.startsWith('[') ? (() => { try { return JSON.parse(p); } catch (x) { return [p]; } })() : [p];
+      const id = ids.find(i => safe(i) === key);
+      if (id) return w.paperLabel(id.trim());
+    }
+  } catch (e) {}
+  return runId;
+}
+
 function _filterPLNByPaper(paperId) {
   // Call filterByPaper() directly inside the unified iframe — no reload needed
   try {
     const iframe = document.getElementById('upln-iframe');
-    if (iframe && iframe.contentWindow && typeof iframe.contentWindow.filterByPaper === 'function') {
-      iframe.contentWindow.filterByPaper(paperId);
-    }
+    const w = iframe && iframe.contentWindow;
+    if (w && typeof w.filterByPaper === 'function') w.filterByPaper(_plnPaperLabel(w, paperId));
   } catch(e) { console.warn('filterByPaper:', e); }
 }
 
@@ -288,18 +303,18 @@ async function _runUnifiedPLNQuery() {
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({question: q}),
     })).json();
-    if (!d.ok) { res.innerHTML = `<span style="color:#f85149">${d.error||'Error'}</span>`; return; }
+    if (!d.ok) { res.innerHTML = `<span style="color:#f85149">${esc(d.error||'Error')}</span>`; return; }
     const count = d.answer_count || 0;
     if (!count) {
-      res.innerHTML = `<div style="color:#8b949e">No results found.<br><span style="font-size:10px;color:#484f58">Query: ${d.pln_query||''}</span></div>`;
+      res.innerHTML = `<div style="color:#8b949e">No results found.<br><span style="font-size:10px;color:#484f58">Query: ${esc(d.pln_query||'')}</span></div>`;
       return;
     }
     const rows = (d.answers||[]).map(a => `
       <div style="padding:8px 0;border-bottom:1px solid #21262d">
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px">
-          <span style="color:#79c0ff;font-family:monospace;font-size:11px">${a.subject||''}</span>
-          <span style="color:#a855f7;font-size:10px;background:#1a0f2e;padding:1px 6px;border-radius:4px">${(a.predicate||'').replace(/_/g,' ')}</span>
-          <span style="color:#79c0ff;font-family:monospace;font-size:11px">${a.object||''}</span>
+          <span style="color:#79c0ff;font-family:monospace;font-size:11px">${esc(a.subject_name||a.subject||'')}</span>
+          <span style="color:#a855f7;font-size:10px;background:#1a0f2e;padding:1px 6px;border-radius:4px">${esc((a.predicate||'').replace(/_/g,' '))}</span>
+          <span style="color:#79c0ff;font-family:monospace;font-size:11px">${esc(a.object_name||a.object||'')}</span>
         </div>
         <div style="display:flex;gap:8px;font-size:10px;color:#484f58">
           <span style="color:#a855f7;font-family:monospace">(stv ${(a.strength||0).toFixed(2)} ${(a.confidence||0).toFixed(2)})</span>

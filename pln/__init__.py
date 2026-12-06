@@ -24,6 +24,7 @@ class PLNModule:
         self._sources: list[dict] = []                        # one entry per loaded paper
         self._polarity: dict[str, set] = {}                   # fact name → {'+'} / {'-'} / both (contested)
         self._fact_papers: dict[str, list[str]] = {}          # fact name → papers that state it
+        self._fact_sources: dict[str, list] = {}              # fact name → each paper's (polarity, strength, confidence)
         self._scope: dict[str, dict] = {}                     # fact name → species, tissues, conditions stated for it
         self._backward_found: dict[str, dict] = {}            # triples a rule proved for a question
 
@@ -99,25 +100,29 @@ class PLNModule:
         if not atoms:
             return 0
 
-        from pln.chaining.truth_revision import revise_atoms, revise, parse_stv
+        from pln.chaining.truth_revision import revise_atoms, parse_stv
         atoms = revise_atoms(atoms)                  # within the paper: a finding and its negation are one fact
         new, revised = [], []
-        for atom in atoms:                           # a triple another paper already gave is not added twice:
-            m = re.match(r'\(:\s+(\S+)', atom)       # its confidence already counts every paper stating it
+        with_stv = lambda a, stv: re.sub(r'\(STV [^)]*\)\)\s*$', f'(STV {stv[0]:.3f} {stv[1]:.3f}))', a)
+        for atom in atoms:                           # a triple another paper already gave is one atom, its truth
+            m = re.match(r'\(:\s+(\S+)', atom)       # value recomputed from every paper stating it
             name = m.group(1) if m else atom
             pol = self._adapter.polarity.get(name, {'+'})
+            stv = parse_stv(atom)
+            if stv:
+                self._fact_sources.setdefault(name, []).append(('±' if len(pol) == 2 else next(iter(pol)), *stv))
             if name not in self._fact_papers:
                 new.append(atom)
                 self._polarity[name] = set(pol)
-            elif pol - self._polarity[name]:         # this paper disagrees: revise the two truth values
+            else:
+                self._polarity[name] |= pol
                 old = self._forward.fact(name)
-                stv = revise(parse_stv(old), parse_stv(atom)) if old and parse_stv(old) and parse_stv(atom) else None
-                if stv:
-                    atom = re.sub(r'\(STV [^)]*\)\)\s*$', f'(STV {stv[0]:.3f} {stv[1]:.3f}))', old)
+                combined = self._combined(self._fact_sources.get(name, []))
+                if old and combined and f"(STV {combined[0]:.3f} {combined[1]:.3f})" not in old:
+                    atom = with_stv(old, combined)
                     self._forward.replace_fact(name, atom)
                     self._original_atoms = [atom if a == old else a for a in self._original_atoms]
                     revised.append(atom)
-                self._polarity[name] |= pol
             self._fact_papers.setdefault(name, []).append(paper)
             sc = self._scope.setdefault(name, {'species': set(), 'tissue': set(), 'condition': set()})
             for k, v in self._adapter.scope.get(name, {}).items():
@@ -132,7 +137,24 @@ class PLNModule:
                                                      # derive again only what the new facts' relations can affect
         self._reasoner.invalidate()
         self._rules_stale = True                     # rules follow the facts' relations and patterns
+        if new or revised:
+            self._backward_found = {}                # proofs for earlier questions may rest on rules that change
         return len(new)
+
+    @staticmethod
+    def _combined(sources: list) -> tuple | None:
+        """One truth value from every paper's (polarity, strength, confidence) for a fact: papers that agree give
+        the mean strength and the highest confidence (the store's N/(N+1) already counts them); opposite stances
+        are combined by PLN revision."""
+        from pln.chaining.truth_revision import revise
+        groups: dict = {}
+        for pol, s, c in sources:
+            groups.setdefault(pol, []).append((s, c))
+        stvs = [(sum(s for s, _ in g) / len(g), max(c for _, c in g)) for g in groups.values()]
+        out = stvs[0] if stvs else None
+        for x in stvs[1:]:
+            out = revise(out, x)
+        return out
 
     def refresh_rules(self) -> None:
         """Rules for the loaded facts: from the schema (Biolink parents and symmetry, RO transitivity) and learned
@@ -141,7 +163,9 @@ class PLNModule:
             return
         from pln.rules.schema_rules import schema_rules
         from pln.rules.mined_rules import mine_rules
-        facts = self.facts()
+        from pln.chaining.forward_chainer import _parse_result
+        neg = self._forward.negative                 # a denial is no support for a rule's pattern
+        facts = [p[1:4] for p in (_parse_result(a) for a in self._original_atoms) if p and p[0] not in neg]
         schema = schema_rules({f[0] for f in facts})
         known = {r['text'] for r in schema}
         mined = [r for r in mine_rules(facts, self._cfg.mine_min_support, self._cfg.mine_min_coverage,
@@ -173,14 +197,11 @@ class PLNModule:
         return [p[1:4] for p in (_parse_result(a) for a in self._original_atoms) if p]
 
     def _papers_of(self, answer: dict) -> list[str]:
-        """Papers whose facts the answer's proof uses: the fact itself, or a rule's premises."""
-        from pln.chaining.forward_chainer import _proof_parts
-        parts = _proof_parts(answer['proof'])
-        names = [answer['proof']] if not parts else parts[1]
+        """Papers whose facts the answer's proof uses: the fact itself, or every fact under a rule's premises, down
+        through nested (by …) steps."""
         found = []
-        for n in names:
-            m = re.match(r'\(:\s+(\S+)', n)
-            for p in self._fact_papers.get(m.group(1) if m else n.strip('()'), []):
+        for n in re.findall(r'[A-Za-z0-9_]+', answer['proof']):
+            for p in self._fact_papers.get(n, []):
                 if p not in found:
                     found.append(p)
         return found
@@ -260,7 +281,8 @@ class PLNModule:
             'atom': f"(: {name} ({answer['predicate']} {answer['subject']} {answer['object']}) "
                     f"(STV {answer['strength']:.3f} {answer['confidence']:.3f}))",
             'via': 'backward', 'question': question, 'rule': rule,
-            'premises': [self._forward.premise_label(p) for p in premises], 'proof': answer['proof']}
+            'premises': [self._forward.premise_label(p) for p in premises],
+            'premise_proofs': premises, 'proof': answer['proof']}
 
     def backward_found(self) -> dict[str, dict]:
         """Triples rules proved for questions: name → {atom, question, rule, premises, proof}."""

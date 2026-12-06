@@ -40,6 +40,10 @@ def generate_answer(result: ReasoningResult, max_answers: int = 10) -> str:
             continue
         seen.add(key)
         sentence = f"{subj} {' '.join(_words(pred))} {obj}"
+        if ans.get('negated'):
+            sentence = f"NOT: {sentence} (papers state it does not hold)"
+        elif ans.get('contested'):
+            sentence = f"{sentence} (contested: papers disagree)"
         how = "inferred" if ans.get('inferred') else "fact"
         lines.append(f"• {sentence}  ({how}; strength={s:.2f}, confidence={c:.2f})")
 

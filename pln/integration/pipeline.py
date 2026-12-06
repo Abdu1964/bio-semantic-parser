@@ -24,6 +24,7 @@ def run(
             return None
         html = run_dir / "pln" / "pln_graph.html"
         html.parent.mkdir(parents=True, exist_ok=True)
+        pln.run_inference()                              # derive first: the page reads the derivations
         _write_pln_page(pln, [run_dir], html)            # same viewer, filters and audit drawer as all papers
         inferred = pln.inferred()
         pln.save_inferred(run_dir)

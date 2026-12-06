@@ -12,6 +12,15 @@ def schema_rules(present: set[str]) -> list[dict]:
         from src.schema.biolink_generated import RELATION_PARENTS, SYMMETRIC, TRANSITIVE
     except ImportError:                                   # a schema without relation semantics: no schema rules
         return []
+    present, grew = set(present), True               # relations parent rules conclude count too: BindsTo facts
+    while grew:                                      # give InteractsWith, so its symmetry rule is needed
+        grew = False
+        for rel, parents in RELATION_PARENTS.items():
+            if _pascal(rel) in present:
+                for p in parents:
+                    if _pascal(p) not in present:
+                        present.add(_pascal(p))
+                        grew = True
     rules = []
     for rel, parents in RELATION_PARENTS.items():
         r = _pascal(rel)
