@@ -12,6 +12,16 @@ _ASPECT_DIRECTION = {
     "has_increased_amount": ("abundance", "increased"), "has_decreased_amount": ("abundance", "decreased"),
     "activates": ("activity", "increased"), "inhibits": ("activity", "decreased"),
     "regulates_expression_of": ("expression", ""),
+    "phosphorylates": ("phosphorylation", "increased"), "dephosphorylates": ("phosphorylation", "decreased"),
+    "methylates": ("methylation", "increased"), "demethylates": ("methylation", "decreased"),
+    "acetylates": ("acetylation", "increased"), "deacetylates": ("acetylation", "decreased"),
+    "ubiquitinates": ("ubiquitination", "increased"), "deubiquitinates": ("ubiquitination", "decreased"),
+    "sumoylates": ("sumoylation", "increased"), "desumoylates": ("sumoylation", "decreased"),
+    "hydroxylates": ("hydroxylation", "increased"), "dehydroxylates": ("hydroxylation", "decreased"),
+    "glycosylates": ("glycosylation", "increased"), "deglycosylates": ("glycosylation", "decreased"),
+    "neddylates": ("molecular_modification", "increased"),       # Biolink has no neddylation aspect
+    "deneddylates": ("molecular_modification", "decreased"),
+    "cleaves": ("cleavage", "increased"), "degrades": ("degradation", "increased"), "transports": ("transport", "increased"),
 }
 
 

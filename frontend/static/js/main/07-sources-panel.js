@@ -84,7 +84,7 @@ async function loadSourcesPanel() {
       <button class="src-del" onclick="delSource(event,'${esc(s.name)}')">✕</button>
     </div>`).join('');
 
-  const procItems = processed.slice(0,20).map(p => `
+  const procItems = processed.slice(0,200).map(p => `
     <div class="proc-item" onclick="reuseDoc(${JSON.stringify(p.doc_id).replace(/"/g,'&quot;')},${JSON.stringify(p.source_name).replace(/"/g,'&quot;')})">
       <div class="proc-title">${esc(p.title||p.doc_id)}</div>
       <div class="proc-meta">
@@ -161,10 +161,16 @@ function useSource(name) {
   closeSources();
 }
 
-function reuseDoc(docId, srcName) {
+async function reuseDoc(docId, srcName) {
   document.getElementById('smart-input').value = docId;
   document.getElementById('smart-input').dataset.source = srcName;
   detectInput(docId);
   closeSources();
+  // A finished paper opens its saved results, as after a run
+  try {
+    const ck = await fetch(`/api/checkpoint-status?doc_id=${encodeURIComponent(docId)}`).then(r => r.json());
+    if (ck.has_checkpoint && (ck.completed_layers || []).length > 0)
+      _showPreRunLayerSelector(ck.doc_id || docId, ck.completed_layers, ck.next_layer, docId, ck.substeps || {});
+  } catch(e) { /* no checkpoint — input stays filled for a new run */ }
 }
 

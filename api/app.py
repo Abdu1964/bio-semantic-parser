@@ -26,6 +26,7 @@ from api.routes.kg_editor        import router as _kg_editor_router
 from api.routes.source_grounding import router as _sg_router
 from api.routes.misc             import router as _misc_router
 from api.routes.export           import router as _export_router
+from api.routes.extract_api      import router as _extract_router
 
 _pln_router = None
 if os.getenv("ENABLE_PLN", "false").lower() == "true":     # PLN routes only when enabled
@@ -56,6 +57,7 @@ app.include_router(_kg_editor_router)
 app.include_router(_sg_router)
 app.include_router(_misc_router)
 app.include_router(_export_router)
+app.include_router(_extract_router)
 if _pln_router:
     app.include_router(_pln_router)
 
