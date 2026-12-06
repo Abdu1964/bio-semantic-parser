@@ -276,8 +276,8 @@ class PLNModule:
         from pln.chaining.forward_chainer import _proof_parts
         from pln.bridge.metta_adapter import _make_atom_name
         name = "inferred_" + _make_atom_name(answer['predicate'], answer['subject'], answer['object'])
-        if name in self._backward_found:
-            return
+        if name in self._backward_found or self._forward.relabel(answer['proof']):   # a restated fact is answered,
+            return                                                                    # not listed as inferred
         rule, premises = _proof_parts(answer['proof']) or ('', [])
         self._backward_found[name] = {
             'atom': f"(: {name} ({answer['predicate']} {answer['subject']} {answer['object']}) "

@@ -230,8 +230,19 @@ class ForwardChainer:
         if changed - {None, ''}:
             self.invalidate(premises=set(), conclusions=changed - {None, ''})
 
+    def relabel(self, proof: str) -> bool:
+        """Whether a proof only restates one fact with a parent relation (one is-a step over a stated fact): true by
+        definition, so it is used in chains and answers but not listed as a new inferred triple."""
+        parts = _proof_parts(proof)
+        return bool(parts) and parts[0].startswith('schema_isa_') and len(parts[1]) == 1 and parts[1][0] in self._facts
+
     def _label(self, proof: str) -> tuple[str, str]:
-        """'subject —[P]→ object' and its STV for a premise proof."""
+        """'subject —[P]→ object' and its STV for a premise proof: a fact, or a fact restated by an is-a step."""
+        if self.relabel(proof):                               # the fact's own ends, under the rule's conclusion
+            rule, (fact,) = _proof_parts(proof)
+            text, stv = self._label(fact)
+            parent = self._rule_info.get(rule, {}).get('conclusion', '')
+            return (re.sub(r'—\[\w+\]→', f'—[{parent}]→', text, count=1) if parent else text), stv
         atom = self._facts.get(proof)
         if atom:
             m = _STATEMENT_RE.match(atom.strip())
@@ -270,7 +281,7 @@ class ForwardChainer:
                     continue
                 proof, p, s, o, sv, cv = parsed
                 parts = _proof_parts(proof)
-                if (not parts or (p, s, o) in known or s == o or self.uses_negative(proof)
+                if (not parts or (p, s, o) in known or s == o or self.relabel(proof) or self.uses_negative(proof)
                         or self.mixes_species(proof) or self.wrong_types(p, s, o)):
                     continue
                 key = (p, s, o)

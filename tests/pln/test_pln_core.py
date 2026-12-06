@@ -280,3 +280,16 @@ def test_inferred_triples_must_fit_the_relations_domain_and_range():
     fc = ForwardChainer(PLNConfig())
     fc.type_fits, fc.entity_type = types_fit, {"d1": "disease", "g1": "gene", "t1": "tissue"}.get
     assert fc.wrong_types("ExpressedIn", "d1", "t1") and not fc.wrong_types("ExpressedIn", "g1", "t1")
+
+
+def test_a_fact_restated_by_one_is_a_step_is_not_a_new_inferred_triple():
+    from pln.chaining.forward_chainer import ForwardChainer
+    from pln.config import PLNConfig
+    fc = ForwardChainer(PLNConfig())
+    fc._facts["binds_to_a_b"] = "(: binds_to_a_b (BindsTo a b) (STV 0.900 0.500))"
+    fc._rule_info["schema_isa_binds_to_interacts_with"] = {"conclusion": "InteractsWith"}
+    restated = "(by schema_isa_binds_to_interacts_with binds_to_a_b)"
+    assert fc.relabel(restated)                                          # BindsTo(a,b) ⇒ InteractsWith(a,b): not listed
+    assert fc.premise_label(restated) == "a —[InteractsWith]→ b (stv 0.90 0.50)"   # shown right inside a chain
+    assert not fc.relabel("(by schema_symmetric_interacts_with (by schema_isa_binds_to_interacts_with binds_to_a_b))")
+    assert not fc.relabel("(by schema_transitive_part_of (conjunction p1 p2))")
