@@ -74,9 +74,10 @@ class PLNModule:
 
         atoms: list[str] = []
 
-        # MeTTa edge files are the facts; the staging DB gives their truth values
+        # MeTTa edge files are the facts, each with its (strength …) and (confidence …) lines; the staging DBs,
+        # the paper's own first, correct them: strength from the first holding the fact, the highest confidence
         dbs = [str(d) for d in (staging_db if isinstance(staging_db, list) else [staging_db]) if d and Path(d).exists()]
-        truth = self._adapter.csv_truth(run_dir) if run_dir else {}     # the run's own scores first
+        truth: dict = {}
         for db in dbs:
             for k, (s, c) in self._adapter.db_truth(db).items():
                 truth[k] = (truth[k][0], max(truth[k][1], c)) if k in truth else (s, c)
@@ -96,8 +97,6 @@ class PLNModule:
                 if k not in prev_keys:
                     self._atom_meta[k]['paper_id'] = paper_key
 
-        if not atoms and dbs:                                           # no MeTTa files: the DB's facts
-            atoms.extend(self._adapter.db_to_atoms(dbs[0]))
 
         if not atoms:
             return 0
