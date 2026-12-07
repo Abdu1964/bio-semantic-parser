@@ -157,8 +157,10 @@ class TestDedupStoreLoad:
         rows = deduplication.get_all_triples()
         assert len(rows) == 1                                  # bounded — one row only
         row = rows[0]
-        # PLN Truth_w2c(50) = 50/51
-        assert row["confidence"] == pytest.approx(50 / 51, abs=1e-4)
+        # evidence N = 50, N/(N+1) = 50/51; confidence stays the score every paper gave (0.8)
+        assert row["evidence_count"] == 50
+        assert row["evidence_confidence"] == pytest.approx(50 / 51, abs=1e-4)
+        assert row["confidence"] == pytest.approx(0.8, abs=1e-4)
 
     def test_same_paper_repeated_does_not_inflate_confidence(self, store):
         from src.postextraction import deduplication
@@ -168,9 +170,10 @@ class TestDedupStoreLoad:
         row = next(r for r in deduplication.get_all_triples() if r["subject_id"] == "NCBI_GENE:2")
         import json
         assert json.loads(row["source_papers"]) == ["same_paper"]
-        # First insert stores confidence 0.8; duplicates from the same paper keep N=1
-        # → Truth_w2c(1) = 0.5 on the first dup update, and stays there.
-        assert row["confidence"] == pytest.approx(0.5, abs=1e-4)
+        # duplicates from the same paper keep N = 1 → N/(N+1) = 0.5; confidence stays the score (0.8)
+        assert row["evidence_count"] == 1
+        assert row["evidence_confidence"] == pytest.approx(0.5, abs=1e-4)
+        assert row["confidence"] == pytest.approx(0.8, abs=1e-4)
 
 
 # ── 5. Negation regex robustness on many contrastive constructions ────────────

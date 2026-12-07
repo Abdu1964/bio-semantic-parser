@@ -37,6 +37,7 @@ from src.publish.node_naming import (
     pick_node_name, pick_node_full_name, pick_node_source_url,
     merge_node_synonyms, pick_node_entity_type, merge_node_evidence,
 )
+from src.postextraction.deduplication import evidence_confidence
 
 _DB_PATH = Path("data/triple_store.db")
 
@@ -180,6 +181,8 @@ def write_neo4j(triples: list, out_dir: Path) -> dict:
             "source_type":   id_to_row.get(s_id, {}).get("entity_type") or t.get("subject_type", ""),
             "target_type":   id_to_row.get(o_id, {}).get("entity_type") or t.get("object_type", ""),
             "confidence":    t.get("confidence", 0.0),
+            "evidence_count":      t.get("evidence_count") or max(1, len([s for s in sources if s])),
+            "evidence_confidence": t.get("evidence_confidence") or evidence_confidence(max(1, len([s for s in sources if s]))),
             "negated":       str(bool(t.get("negated", 0))).lower(),
             "species":       t.get("species", "") or "",
             "tissue":        t.get("tissue",  "") or "",
@@ -211,7 +214,7 @@ def write_neo4j(triples: list, out_dir: Path) -> dict:
     edge_fields = [
         "source_id", "source_name", "source_type",
         "target_id", "target_name", "target_type",
-        "relation", "confidence", "negated",
+        "relation", "confidence", "evidence_count", "evidence_confidence", "negated",
         "species", "tissue", "condition", "effect_size",
         "source_papers", "reasoning", "is_contradiction",
     ]
@@ -262,6 +265,8 @@ def _write_edge_cypher(relation: str, s: str, o: str,
      MATCH (t:{o} {{id: row.target_id}})
      MERGE (s)-[r:{relation}]->(t)
      SET r.confidence = toFloat(row.confidence),
+         r.evidence_count      = toInteger(row.evidence_count),
+         r.evidence_confidence = toFloat(row.evidence_confidence),
          r.negated    = row.negated,
          r.species    = row.species,
          r.source_papers = row.source_papers",
@@ -382,10 +387,13 @@ def write_metta(triples: list, out_dir: Path) -> dict:
                 except Exception:
                     sources = [t.get("source_papers", "")]
 
+                ev_conf = float(t.get("evidence_confidence") or evidence_confidence(max(1, len([s for s in sources if s]))))
                 f.write(f"{triple}\n")
-                f.write(f"(confidence {triple} {conf:.4f})\n")
                 f.write(f"(negated {triple} {neg})\n")
-                f.write(f"(stv {triple} {conf:.4f} 1.0)\n")
+                # truth value as the per-run writer: strength = the 5-channel score, confidence = N/(N+1)
+                f.write(f"(strength {triple} {conf:.4f})\n")
+                f.write(f"(confidence {triple} {ev_conf:.4f})\n")
+                f.write(f"(stv {triple} {conf:.4f} {ev_conf:.4f})\n")
                 for src in sources:
                     if src:
                         f.write(f"(source {triple} {_metta_val(src)})\n")

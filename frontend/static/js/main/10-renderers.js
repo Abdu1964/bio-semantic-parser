@@ -231,7 +231,7 @@ async function loadHumanReview(runDir, stagingDb) {
     // First card open, rest collapsed
     const bodyDisplay = i === 0 ? 'block' : 'none';
     const chevron     = i === 0 ? '▲' : '▼';
-    return `<div style="background:var(--bg2);border:1px solid ${vcolor}55;border-radius:12px;margin-bottom:8px;overflow:hidden" id="rc-${i}" data-orig-rel="${esc(r.relation||'')}" data-verdict="${displayVerdict}" data-had-text-subj="${hasTextSubj?'1':'0'}" data-had-text-obj="${hasTextObj?'1':'0'}">
+    return `<div style="background:var(--bg2);border:1px solid ${vcolor}55;border-radius:12px;margin-bottom:8px;overflow:hidden" id="rc-${i}" data-orig-rel="${esc(r.relation||'')}" data-verdict="${displayVerdict}" data-contradiction="${r.is_contradiction?'1':'0'}" data-gate="${esc(r.gate_reason||'')}" data-had-text-subj="${hasTextSubj?'1':'0'}" data-had-text-obj="${hasTextObj?'1':'0'}">
       <!-- Collapsible header — always visible -->
       <div onclick="toggleReviewCard(${i})" style="display:flex;align-items:center;gap:10px;padding:12px 16px;cursor:pointer;user-select:none">
         <span style="color:${vcolor};font-size:10px;font-weight:700;border:1px solid ${vcolor};padding:1px 8px;border-radius:8px;flex-shrink:0">${displayVerdict}</span>
