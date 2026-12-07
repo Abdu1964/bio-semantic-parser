@@ -20,7 +20,7 @@ def _paper(root, name, doc, facts, nodes, meta=None):
     edges, rows = [], ["source_id|target_id|relation|confidence|negated"]
     for rel, s, o, score, *neg in facts:                   # a fifth item True: a negative finding
         t = f"({rel} (disease {s}) (disease {o}))"
-        edges += [t, f"(negated {t} {bool(neg and neg[0])})", f"(source {t} {doc})"]
+        edges += [t, f"(negated {t} {bool(neg and neg[0])})", f"(strength {t} {score})", f"(source {t} {doc})"]
         edges += [f'({k} {t} "{v}")' for k, v in (meta or {}).items()]
         rows.append(f"{s.replace('_', ':', 1)}|{o.replace('_', ':', 1)}|{rel}|{score}|{str(bool(neg and neg[0])).lower()}")
     (run / "metta" / "disease" / f"edges_disease_{facts[0][0]}_disease.metta").write_text("\n".join(edges) + "\n")
@@ -48,7 +48,7 @@ def test_same_id_is_one_entity_across_papers(papers):
 
 def test_strength_comes_from_the_pipeline_score(papers):
     ad = MeTTaAdapter()
-    atom = ad.load_run_dir(papers[0], ad.csv_truth(papers[0]))[0]
+    atom = ad.load_run_dir(papers[0])[0]                                 # the (strength …) line Layer 8 writes
     assert atom.endswith("(STV 0.900 0.500))")
 
 

@@ -200,14 +200,14 @@ def run_layer8(emit, doc_id, _safe_id, processed, tagged_chunks, staging_db,
 
         pln_graph_html = None   # None avoids Path("").exists() == True (resolves to ".")
         _pln_result    = {"stv_all": [], "derived": [], "contradictions": [], "revised": 0}
-        if os.getenv("ENABLE_PLN", "false").lower() == "true":
+        # PLN reasons over the MeTTa atomspace, so it runs only when the paper was written as MeTTa
+        if os.getenv("ENABLE_PLN", "false").lower() == "true" and output_format in ("metta", "both"):
             try:
                 from optional_modules import run_module as _run_mod
-                _pln_fmt = "neo4j" if output_format in ("neo4j", "both") else "metta"
                 _pln = _run_mod("pln",
                     db_path = staging_db if staging_db.exists() else None,
                     out_dir = run_dir,
-                    fmt     = _pln_fmt,
+                    fmt     = "metta",
                 )
                 if _pln:
                     _pln_result    = _pln

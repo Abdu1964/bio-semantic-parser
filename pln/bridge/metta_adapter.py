@@ -1,7 +1,6 @@
 """Layer 8 MeTTa files → PeTTaChainer atoms. A fact (binds_to (protein A) (protein B)) and the lines about it
 ((negated <fact> False), (species <fact> "Homo sapiens") …) become one record, then one atom
 (: binds_to_a_b (BindsTo a b) (STV s c)), a and b the entities' normalised IDs."""
-import csv
 import hashlib
 import json
 import re
@@ -20,11 +19,6 @@ def _pascal(name: str) -> str:
 def _id_key(cid: str) -> str:
     """Comparable form of an entity ID in MeTTa ('GO_0006955') and in the DB ('GO:0006955')."""
     return re.sub(r'[^a-z0-9]+', '_', (cid or '').lower()).strip('_')
-
-
-def _name_slug(text: str) -> str:
-    """Lowercase underscore slug safe as a MeTTa identifier (max 40 chars)."""
-    return re.sub(r'[^a-z0-9]+', '_', (text or '').lower()).strip('_')[:40]
 
 
 def _make_atom_name(predicate: str, subj: str, obj: str) -> str:
@@ -55,6 +49,17 @@ def _split_top_level(s: str) -> list[str]:
     return parts
 
 
+def _paren_balance(line: str) -> int:
+    """Open minus close parentheses outside quoted strings (reasoning and evidence text may hold either)."""
+    depth, quoted = 0, False
+    for ch in line:
+        if ch == '"':
+            quoted = not quoted
+        elif not quoted:
+            depth += (ch == '(') - (ch == ')')
+    return depth
+
+
 def _collect_exprs(lines: list[str]):
     """Complete s-expressions from raw lines (multi-line ones joined, comments skipped)."""
     buf, depth = [], 0
@@ -65,7 +70,7 @@ def _collect_exprs(lines: list[str]):
                 yield ' '.join(buf).strip()
                 buf, depth = [], 0
             continue
-        depth += line.count('(') - line.count(')')
+        depth += _paren_balance(line)
         buf.append(line)
         if depth <= 0:
             yield ' '.join(buf).strip()
@@ -153,24 +158,6 @@ class MeTTaAdapter:
                 sc[k].add(v)
 
     # ── MeTTa files ──────────────────────────────────────────────────────────
-
-    def csv_truth(self, run_dir: str | Path) -> dict:
-        """(relation, subject ID, object ID, negated) → (strength, default confidence) from the run's Neo4j edge
-        CSVs, which keep each fact's pipeline score for every run. A negative finding scored 0.9 makes the
-        statement 0.1 likely: strength 1 − score."""
-        truth = {}
-        for f in sorted((Path(run_dir) / "neo4j").rglob("edges_*.csv")):
-            try:
-                for row in csv.DictReader(open(f, newline="", encoding="utf-8"), delimiter="|"):
-                    rel = (row.get("relation") or row.get("label") or "").lower()
-                    if rel and row.get("confidence"):
-                        neg = str(row.get("negated", "")).strip().lower() == "true"
-                        key = (rel, _id_key(row.get("source_id", "")), _id_key(row.get("target_id", "")), neg)
-                        score = float(row["confidence"])
-                        truth[key] = (1.0 - score if neg else score, self.confidence)
-            except (OSError, ValueError):
-                continue
-        return truth
 
     def _parse_file(self, path: Path, id_to_name: dict[str, str] | None = None, truth: dict | None = None) -> list[str]:
         """Atoms of one edge file. A negative finding is the same statement with low strength, as PLN (and
@@ -270,23 +257,3 @@ class MeTTaAdapter:
         """(relation, subject ID, object ID, negated) → (strength, confidence) from the staging DB."""
         return {(str(r["relation"]).lower(), _id_key(r["subject_id"]), _id_key(r["object_id"]), self._negated(r)):
                 self._db_stv(r) for r in self._db_rows(staging_db)}
-
-    def db_to_atoms(self, staging_db: str | Path) -> list[str]:
-        """Atoms from a staging DB, for runs without MeTTa files: entities by ontology ID, as when loading MeTTa
-        (a fact without an ID uses its name)."""
-        from pln.scope import discount
-        atoms = []
-        for r in self._db_rows(staging_db):
-            s, c = self._db_stv(r)
-            col = lambda k: r[k] if k in r.keys() else ''
-            c = discount(c, self._weight(col('evidence'), col('source')))
-            sid = str(col('subject_id') or _name_slug(r['subject_name']))
-            oid = str(col('object_id') or _name_slug(r['object_name']))
-            names = {sid: r['subject_name'], oid: r['object_name']}
-            atom = self._make_atom(r["relation"], f"({str(r['subject_type']).lower()} {sid})",
-                                   f"({str(r['object_type']).lower()} {oid})", s, c, names)
-            name = _make_atom_name(r["relation"], _id_key(sid), _id_key(oid))
-            self.polarity.setdefault(name, set()).add('-' if self._negated(r) else '+')
-            self._note_scope(name, col('species'), col('tissue'), col('condition'))
-            atoms.append(atom)
-        return atoms

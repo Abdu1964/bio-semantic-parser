@@ -196,15 +196,127 @@ def _read_edges(neo4j_dir: Path) -> list:
     return edges
 
 
+def _paren_balance(line: str) -> int:
+    """Open minus close parentheses outside quoted strings (reasoning and evidence text may hold either)."""
+    depth, quoted = 0, False
+    for ch in line:
+        if ch == '"':
+            quoted = not quoted
+        elif not quoted:
+            depth += (ch == "(") - (ch == ")")
+    return depth
+
+
+def _sexprs(path: Path):
+    """Top-level s-expressions of a MeTTa file, as (head, args) with quotes kept on string args."""
+    depth, buf = 0, []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith(";"):
+            continue
+        buf.append(line)
+        depth += _paren_balance(line)
+        if depth <= 0:
+            expr, buf, depth = " ".join(buf), [], 0
+            parts, d, cur, q = [], 0, [], False
+            for ch in expr[1:-1]:
+                if ch == '"':
+                    q = not q
+                elif not q and ch in "()":
+                    d += 1 if ch == "(" else -1
+                elif not q and ch == " " and d == 0:
+                    if cur:
+                        parts.append("".join(cur))
+                    cur = []
+                    continue
+                cur.append(ch)
+            if cur:
+                parts.append("".join(cur))
+            if parts:
+                yield parts[0], parts[1:]
+
+
+def _term(expr: str) -> tuple:
+    """(entity type, ID) of '(gene HGNC_1)'; ('', '') for anything else."""
+    p = expr.strip("()").split()
+    return (p[0], p[-1]) if expr.startswith("(") and len(p) == 2 else ("", "")
+
+
+def _score(fact: dict) -> float:
+    """A fact's 5-channel score from its MeTTa lines: (strength …), or in files written before that line,
+    (stv score …) or (confidence score)."""
+    raw = fact.get("strength") or (fact.get("stv") or "").split(" ")[0] or fact.get("confidence") or 0.0
+    try:
+        return float(raw)
+    except ValueError:
+        return 0.0
+
+
+def _read_metta(metta_dir: Path) -> tuple:
+    """Nodes and edges of a run's MeTTa files, with the same fields as the Neo4j CSV readers give, so a run
+    written only as MeTTa draws the same graph."""
+    unq = lambda v: v[1:-1] if len(v) > 1 and v[0] == v[-1] == '"' else v
+    nodes: dict = {}
+    for path in metta_dir.rglob("nodes_*.metta"):
+        for head, args in _sexprs(path):
+            etype, nid = _term(args[0]) if args else ("", "")
+            if not nid and len(args) == 1:                          # (gene HGNC_1): the node itself
+                etype, nid = head, args[0]
+                nodes.setdefault(nid, {"id": nid, "entity_type": etype.upper()})
+                continue
+            if nid and len(args) > 1:
+                n = nodes.setdefault(nid, {"id": nid, "entity_type": etype.upper()})
+                key = {"node_source_url": "source_url"}.get(head, head)
+                n[key] = unq(args[1])
+    edges, latest, seen = [], {}, set()
+    for path in metta_dir.rglob("edges_*.metta"):
+        for head, args in _sexprs(path):
+            if len(args) < 2:
+                continue
+            if args[0].startswith("(") and not _term(args[0])[1]:  # a line about a fact: (key <fact> value)
+                fact = latest.get(args[0])
+                if fact is not None:
+                    fact[head] = unq(args[1])
+                continue
+            (st, sid), (ot, tid) = _term(args[0]), _term(args[1])
+            if not sid or not tid or (sid, head, tid) in seen:
+                continue
+            seen.add((sid, head, tid))
+            for nid, et in ((sid, st), (tid, ot)):
+                nodes.setdefault(nid, {"id": nid, "entity_type": et.upper()})
+            latest[f"({head} {args[0]} {args[1]})"] = fact = {"relation": head, "source_id": sid, "target_id": tid}
+            edges.append(fact)
+    out = []
+    for f in edges:
+        name = lambda i: nodes.get(i, {}).get("name", "")
+        out.append({
+            "id": 0, "source_id": f["source_id"], "source_name": name(f["source_id"]),
+            "target_id": f["target_id"], "target_name": name(f["target_id"]), "relation": f["relation"],
+            "confidence": _score(f), "negated": f.get("negated", "False").lower() == "true",
+            "source_paper": f.get("source", ""), "source_papers": f.get("source", ""), "section": f.get("section", ""),
+            "species": f.get("species", ""), "tissue": f.get("tissue", ""), "condition": f.get("condition", ""),
+            "effect_size": f.get("effect_size", ""), "reasoning": f.get("reasoning", ""), "validation": "",
+            "review_reason": "", "_paper": f.get("source", ""), "_paper_url": f.get("paper_url", ""),
+            "_source_name": f.get("paper_source", ""), "_conf_channels": {},
+        })
+    return nodes, out
+
+
 def build_graph_data(neo4j_dirs: list) -> tuple:
+    """Nodes and edges of each run: its Neo4j CSVs, or its MeTTa files (run/metta) when it has no CSVs, so a run
+    written in either format draws the same graph."""
     all_nodes: dict = {}
     all_edges: list = []
     for neo4j_dir in neo4j_dirs:
-        if not neo4j_dir.exists():
+        metta_dir = Path(neo4j_dir).parent / "metta"
+        if neo4j_dir.exists() and any(neo4j_dir.rglob("edges_*.csv")):
+            print(f"  Loading: {neo4j_dir}")
+            nodes, edges = _read_nodes(neo4j_dir), _read_edges(neo4j_dir)
+        elif metta_dir.exists():
+            print(f"  Loading: {metta_dir}")
+            nodes, edges = _read_metta(metta_dir)
+        else:
             continue
-        print(f"  Loading: {neo4j_dir}")
-        nodes = _read_nodes(neo4j_dir)
-        edges = _read_edges(neo4j_dir)
         all_nodes.update(nodes)
         all_edges.extend(edges)
     for i, e in enumerate(all_edges, 1):          # each folder numbers its edges from 1
@@ -1648,6 +1760,11 @@ function goHome() {{
     output_path.write_text(html, encoding="utf-8")
 
 
+def _has_output(run: Path) -> bool:
+    """A run folder with Neo4j CSVs or MeTTa files (whichever format the run was written in)."""
+    return run.is_dir() and ((run / "neo4j").exists() or (run / "metta").exists())
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Visualize the bio-semantic-parser KG.")
     parser.add_argument("--run-dir", default=None)
@@ -1660,8 +1777,7 @@ def main() -> None:
     kg_root = Path(args.kg_root) if args.kg_root else Path("data/kg_output")
 
     if args.all:
-        run_dirs = [d / "neo4j" for d in sorted(kg_root.iterdir())
-                    if d.is_dir() and (d / "neo4j").exists()]
+        run_dirs = [d / "neo4j" for d in sorted(kg_root.iterdir()) if _has_output(d)]
         title  = "Bio Semantic Parser — Complete Knowledge Graph"
         output = kg_root / "graph_all.html"
     elif args.run_dir:
@@ -1670,7 +1786,7 @@ def main() -> None:
         output = Path(args.run_dir) / "graph.html"
     else:
         runs = sorted(
-            [d for d in kg_root.iterdir() if d.is_dir() and (d / "neo4j").exists()],
+            [d for d in kg_root.iterdir() if _has_output(d)],
             key=lambda d: d.name, reverse=True,
         )
         if not runs:
