@@ -320,6 +320,41 @@ def _is_truncation_error(error: str) -> bool:
 
 _MAX_SPLIT_DEPTH = 2           # halves, then quarters
 
+# "maximum context length is 32768 tokens ... your prompt contains at least 27649 input tokens"
+_CONTEXT_ERROR = re.compile(r"maximum context length is (\d+).*?(?:prompt contains at least|messages resulted in) (\d+)",
+                            re.S)
+_MIN_ANSWER = 1024             # less room than this: the chunk is read in smaller parts instead
+
+
+def _completion(messages: list):
+    """Chat completion with _OUT_RESERVE tokens for the answer, or what the context window leaves after the prompt."""
+    def create(max_tokens):
+        return _client().chat.completions.create(model=_MODEL, messages=messages, temperature=_TEMPERATURE,
+                                                 max_tokens=max_tokens, response_format={"type": "json_object"})
+    try:
+        return create(_OUT_RESERVE)
+    except Exception as exc:
+        m = _CONTEXT_ERROR.search(str(exc))
+        room = int(m.group(1)) - int(m.group(2)) - 64 if m else 0     # "at least": keep a margin
+        if room < _MIN_ANSWER:
+            raise
+        return create(room)
+
+
+def _in_parts(chunk: dict, depth: int, relations: list) -> list:
+    """The chunk read again as two halves, added to the relations found so far; each relation once."""
+    if depth < _MAX_SPLIT_DEPTH and ". " in chunk.get("text", ""):
+        for sc in _split_chunk(chunk):
+            relations = relations + extract(sc, _depth=depth + 1).relations
+    seen, unique = set(), []
+    for r in relations:
+        key = (getattr(r, "subject_name", "").lower(), r.relation.value if r.relation else "",
+               getattr(r, "object_name", "").lower(), bool(r.negated))
+        if key not in seen:
+            seen.add(key)
+            unique.append(r)
+    return unique
+
 
 def _canonical_direction(r: dict) -> dict:
     """A Biolink inverse predicate ('regulated by') becomes its canonical relation with subject and object swapped;
@@ -419,9 +454,7 @@ def _second_pass(user: str, name: str, chunk: dict = None) -> list:
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     try:
         with llm_slot():
-            response = pool.submit(lambda: _client().chat.completions.create(
-                model=_MODEL, messages=messages, temperature=_TEMPERATURE, max_tokens=_OUT_RESERVE,
-                response_format={"type": "json_object"})).result(timeout=_WALL_TIMEOUT)
+            response = pool.submit(_completion, messages).result(timeout=_WALL_TIMEOUT)
         raw = response.choices[0].message.content or ""
         try:
             return _valid_relations(_parse_json(raw).get("relations", []))
@@ -649,22 +682,12 @@ def _extract_main(chunk: dict, _depth: int = 0) -> ExtractionResult:
 
     for attempt in range(1, _MAX_RETRIES + 1):
         try:
-            # Pass messages explicitly to avoid closure-capture-by-reference bug
-            def _call(msgs=messages):
-                return _client().chat.completions.create(
-                    model           = _MODEL,
-                    messages        = msgs,
-                    temperature     = _TEMPERATURE,
-                    max_tokens      = _OUT_RESERVE,
-                    response_format = {"type": "json_object"},
-                )
-
             # Wall-clock timeout via ThreadPoolExecutor — fires even when the
             # server sends TCP keepalive bytes (unlike httpx read timeout).
             _pool   = concurrent.futures.ThreadPoolExecutor(max_workers=1)
             try:
                 with llm_slot():                       # shared with the negation pass and figure reads
-                    response = _pool.submit(_call).result(timeout=_WALL_TIMEOUT)
+                    response = _pool.submit(_completion, list(messages)).result(timeout=_WALL_TIMEOUT)
                 last_raw = response.choices[0].message.content or ""
             except concurrent.futures.TimeoutError:
                 _pool.shutdown(wait=False)
@@ -683,18 +706,7 @@ def _extract_main(chunk: dict, _depth: int = 0) -> ExtractionResult:
 
             if _is_truncation_error(last_error):
                 # Keep what the cut-off reply finished, then read the chunk in smaller parts
-                all_relations = _salvage_relations(last_raw)
-                if _depth < _MAX_SPLIT_DEPTH and ". " in chunk.get("text", ""):
-                    for sc in _split_chunk(chunk):
-                        all_relations.extend(extract(sc, _depth=_depth + 1).relations)
-                seen, unique = set(), []
-                for r in all_relations:
-                    key = (getattr(r, "subject_name", "").lower(),
-                           r.relation.value if r.relation else "",
-                           getattr(r, "object_name",  "").lower(), bool(r.negated))
-                    if key not in seen:
-                        seen.add(key)
-                        unique.append(r)
+                unique = _in_parts(chunk, _depth, _salvage_relations(last_raw))
                 if unique:
                     return ExtractionResult(relations=unique)
 
@@ -724,6 +736,14 @@ def _extract_main(chunk: dict, _depth: int = 0) -> ExtractionResult:
 
         except Exception as exc:
             last_error = str(exc)
+            if not _CONTEXT_ERROR.search(last_error):
+                break
+            if len(messages) > 2:          # the retry's added turns overflowed the window: ask again without them
+                messages = messages[:2]
+                continue
+            unique = _in_parts(chunk, _depth, [])      # the prompt itself leaves too little room
+            if unique:
+                return ExtractionResult(relations=unique)
             break
 
     _log_rejected(chunk, last_error, _MAX_RETRIES)
