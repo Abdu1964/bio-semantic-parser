@@ -796,6 +796,13 @@ async function fetchStagingBreakdown(stagingDb, outputFormat) {
 
 function renderInspectActions(d) {
   // Buttons removed — outputs accessible via the output cards above
+  const exp = document.getElementById('run-export');
+  if (exp) exp.style.display = d.run_dir ? 'block' : 'none';
+}
+
+function exportRunAtomspace() {
+  const paper = String(_outputData?.run_dir || '').split('/').pop();     // the run folder
+  if (paper) exportDownload('/api/export/unified', { format: 'atomspace', paper }, `atomspace_${paper}.zip`);
 }
 
 function renderOutput(d) {
