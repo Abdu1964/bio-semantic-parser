@@ -2,7 +2,7 @@
 import json
 import re
 from collections import defaultdict
-from src.llm_client import make_client, MODEL as _MODEL, TEMPERATURE as _TEMPERATURE
+from src.llm_client import cached_create, make_client, MODEL as _MODEL, TEMPERATURE as _TEMPERATURE
 
 
 def _client():
@@ -47,7 +47,7 @@ def _propose_names(
     )
 
     try:
-        response = _client().chat.completions.create(
+        response = cached_create(_client(), 
             model           = _MODEL,
             messages        = [
                 {"role": "system", "content":

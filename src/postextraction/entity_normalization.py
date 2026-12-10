@@ -11,6 +11,7 @@ from urllib.parse import quote
 
 from src.postextraction.name_matching import match_quality, normalize_term, spell_greek, term_key, tokens, EXACT, NONE
 from src.sentences import split_sentences
+from src.llm_client import cached_create
 import threading
 import time
 from urllib.parse import urlparse
@@ -158,7 +159,7 @@ def _context_expand(text: str, entity_type: str, context: str) -> str:
 
     expanded = text
     try:
-        resp = _get_llm_client().chat.completions.create(
+        resp = cached_create(_get_llm_client(), 
             model=_LLM_MODEL,
             temperature=0.0,
             max_tokens=16,
@@ -191,7 +192,7 @@ def _llm_spell_correct(text: str, entity_type: str, context: str = "") -> str:
     corrected = text
     context_line = f'\nSource sentence: "{context[:300]}"' if context else ""
     try:
-        resp = _get_llm_client().chat.completions.create(
+        resp = cached_create(_get_llm_client(), 
             model=_LLM_MODEL,
             temperature=0.0,
             max_tokens=20,
@@ -522,7 +523,7 @@ def _llm_standard_name(text: str, entity_type: str, context: str = "") -> str:
     )
     name = ""
     try:
-        resp = _get_llm_client().chat.completions.create(
+        resp = cached_create(_get_llm_client(), 
             model=_LLM_MODEL, temperature=0.0, max_tokens=24,
             messages=[{"role": "user", "content": prompt}],
         )
@@ -563,7 +564,7 @@ def _llm_broader_names(text: str, entity_type: str, context: str = "") -> list:
     )
     names = []
     try:
-        resp = _get_llm_client().chat.completions.create(
+        resp = cached_create(_get_llm_client(), 
             model=_LLM_MODEL, temperature=0.0, max_tokens=48,
             messages=[{"role": "user", "content": prompt}],
         )
@@ -1029,7 +1030,7 @@ def _llm_pick(text: str, entity_type: str, context: str, cands: list) -> Optiona
     )
     pick = None
     try:
-        resp = _get_llm_client().chat.completions.create(
+        resp = cached_create(_get_llm_client(), 
             model=_LLM_MODEL, temperature=0.0, max_tokens=8,
             messages=[{"role": "user", "content": prompt}])
         m = re.search(r"\d+", resp.choices[0].message.content or "")
