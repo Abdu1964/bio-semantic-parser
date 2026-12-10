@@ -1,23 +1,39 @@
-"""Layer 8 MeTTa files → PeTTaChainer atoms. A fact (binds_to (protein A) (protein B)) and the lines about it
-((negated <fact> False), (species <fact> "Homo sapiens") …) become one record, then one atom
-(: binds_to_a_b (BindsTo a b) (STV s c)), a and b the entities' normalised IDs."""
+"""Stage 1 of PLN: a run's MeTTa files become facts, and each fact one PeTTaChainer atom.
+
+    1. Read     read_facts() in metta_reader.py: each fact with the lines about it (strength, species …)
+    2. IDs      _id_key(): an entity is its ontology ID in one form (NCBI:Gene:23411 → ncbi_gene_23411),
+                so the same entity from any paper is one symbol and facts from different papers join
+    3. Truth    MeTTaAdapter._truth(): strength = the fact's score (1 − score when negated); confidence =
+                0.5 for one paper, the staging DB's value when it has the fact (db_truth()); then lowered
+                for predicted or cited facts (_weight(), scope.discount())
+    4. Atom     Fact.atom: (: upregulates_ncbi_gene_23411_ncbi_gene_2309
+                              (Upregulates ncbi_gene_23411 ncbi_gene_2309) (STV 0.900 0.500))
+    5. Aside    kept for display and checks, not given to PeTTaChainer: Fact.polarity, .scope, .meta,
+                MeTTaAdapter.entities (names, types), labels() (names and synonyms for questions)
+
+Entry point: MeTTaAdapter.read_run(run_dir, truth).
+"""
 import hashlib
 import json
 import re
 import sqlite3
+from dataclasses import dataclass
 from pathlib import Path
 
-_TO_PASCAL = re.compile(r'(?:^|_)([a-zA-Z0-9])')
-_RELATION = re.compile(r'[a-z][a-z0-9_]*')
+from pln.bridge.metta_reader import read_facts, read_names, term
+from pln.scope import discount
+
+_META = ('reasoning', 'source', 'section', 'paper_url')                       # shown in the audit panel
+_NO_VALUE = ('', 'none', 'null', 'unknown', 'not stated')
 
 
 def _pascal(name: str) -> str:
     """'binds_to' → 'BindsTo'."""
-    return _TO_PASCAL.sub(lambda m: m.group(1).upper(), name)
+    return re.sub(r'(?:^|_)([a-zA-Z0-9])', lambda m: m.group(1).upper(), name)
 
 
 def _id_key(cid: str) -> str:
-    """Comparable form of an entity ID in MeTTa ('GO_0006955') and in the DB ('GO:0006955')."""
+    """One form of an entity ID, in MeTTa ('GO_0006955') or in the DB ('GO:0006955'): 'go_0006955'."""
     return re.sub(r'[^a-z0-9]+', '_', (cid or '').lower()).strip('_')
 
 
@@ -30,230 +46,117 @@ def _make_atom_name(predicate: str, subj: str, obj: str) -> str:
     return name
 
 
-def _split_top_level(s: str) -> list[str]:
-    """Split on spaces outside parentheses and quoted strings."""
-    parts, depth, buf, in_quote = [], 0, [], False
-    for ch in s:
-        if ch == '"':
-            in_quote = not in_quote
-        elif not in_quote:
-            depth += (ch == '(') - (ch == ')')
-            if ch == ' ' and depth == 0:
-                if ''.join(buf).strip():
-                    parts.append(''.join(buf).strip())
-                buf = []
-                continue
-        buf.append(ch)
-    if ''.join(buf).strip():
-        parts.append(''.join(buf).strip())
-    return parts
+@dataclass
+class Fact:
+    """One stated fact."""
+    name: str
+    relation: str           # upregulates
+    subject: str            # entity symbol: ncbi_gene_23411
+    object: str
+    strength: float         # how true
+    confidence: float       # how much evidence
+    polarity: set           # {'+'} stated, {'-'} stated as not holding, both: contested
+    scope: dict             # species / tissue / condition → set of values
+    meta: dict              # reasoning, source, section, paper_url, negated
 
-
-def _paren_balance(line: str) -> int:
-    """Open minus close parentheses outside quoted strings (reasoning and evidence text may hold either)."""
-    depth, quoted = 0, False
-    for ch in line:
-        if ch == '"':
-            quoted = not quoted
-        elif not quoted:
-            depth += (ch == '(') - (ch == ')')
-    return depth
-
-
-def _collect_exprs(lines: list[str]):
-    """Complete s-expressions from raw lines (multi-line ones joined, comments skipped)."""
-    buf, depth = [], 0
-    for line in lines:
-        line = line.strip()
-        if not line or line.startswith(';'):
-            if buf:
-                yield ' '.join(buf).strip()
-                buf, depth = [], 0
-            continue
-        depth += _paren_balance(line)
-        buf.append(line)
-        if depth <= 0:
-            yield ' '.join(buf).strip()
-            buf, depth = [], 0
-    if buf:
-        yield ' '.join(buf).strip()
-
-
-def _parse_triple(expr: str) -> tuple[str, str, str] | None:
-    """(relation, subject, object) of '(relation subject object …)'; None for anything else."""
-    if not expr.startswith('('):
-        return None
-    parts = _split_top_level(expr[1:-1].strip())
-    if len(parts) < 3 or not _RELATION.fullmatch(parts[0]):
-        return None
-    return parts[0], parts[1], parts[2]
-
-
-def _term(expr: str) -> tuple[str, str]:
-    """(type, ID) of '(protein HGNC_17761)'; ('', expr) for a bare symbol."""
-    parts = expr.strip().strip('()').split()
-    return (parts[0], parts[-1]) if len(parts) > 1 else ('', parts[-1] if parts else expr)
-
-
-def _facts(path: Path) -> list[dict]:
-    """One record per fact in an edge file: relation, subject, object and the lines about it ({'negated': 'True',
-    'species': 'Homo sapiens', …}). A line whose subject is itself a fact is about that fact's latest occurrence,
-    so a finding and its negation written in one file keep their own lines."""
-    facts, latest = [], {}
-    for expr in _collect_exprs(path.read_text(encoding="utf-8").splitlines()):
-        t = _parse_triple(expr)
-        if not t:
-            continue
-        pred, subj, obj = t
-        if subj.startswith('(') and _parse_triple(subj):
-            if subj in latest:
-                latest[subj]['meta'][pred] = obj.strip('"')
-        else:
-            f = {'expr': expr, 'pred': pred, 'subj': subj, 'obj': obj, 'meta': {},
-                 'name': _make_atom_name(pred, _id_key(_term(subj)[1]), _id_key(_term(obj)[1]))}
-            facts.append(f)
-            latest[expr] = f
-    return facts
-
-
-def _node_labels(path: Path):
-    """(type, ID, label) for every name and synonym in a nodes_*.metta file."""
-    for expr in _collect_exprs(path.read_text(encoding="utf-8").splitlines()):
-        parts = _split_top_level(expr[1:-1].strip()) if expr.startswith('(') else []
-        if len(parts) < 3 or parts[0] not in ('name', 'synonyms'):
-            continue
-        etype, eid = _term(parts[1])
-        if not etype:
-            continue
-        labels = [parts[2].strip('"')] if parts[0] == 'name' else parts[2].strip('"').split(';')
-        yield from ((etype, eid, label.strip()) for label in labels if label.strip())
+    @property
+    def atom(self) -> str:
+        return (f"(: {self.name} ({_pascal(self.relation)} {self.subject} {self.object}) "
+                f"(STV {self.strength:.3f} {self.confidence:.3f}))")
 
 
 class MeTTaAdapter:
-    """Reads Layer 8 MeTTa files from a run directory and yields PeTTaChainer atom strings."""
+    """Reads a run's MeTTa files into Facts."""
 
-    def __init__(self, confidence: float = 0.5, default_strength: float = 0.5,
-                 weights: dict | None = None):
-        self.confidence       = confidence        # default STV confidence
-        self.default_strength = default_strength  # default STV strength
-        self.weights = weights or {}               # 'predicted' / 'cited' → how much of one source such a fact counts
-        self.entities: dict[str, dict] = {}       # entity symbol → {'name', 'type'} for display
-        self.polarity: dict[str, set] = {}         # atom name → {'+'} stated, {'-'} stated as not holding, or both
-        self.scope: dict[str, dict] = {}           # atom name → {'species'|'tissue'|'condition': set of values}
+    def __init__(self, confidence: float = 0.5, default_strength: float = 0.5, weights: dict | None = None):
+        self.confidence = confidence                # a fact's confidence when none is given: one paper
+        self.default_strength = default_strength
+        self.weights = weights or {}                # 'predicted' / 'cited' → how much of one source such a fact counts
+        self.entities: dict[str, dict] = {}         # entity symbol → {'name', 'type'}, from every run read
 
-    def _weight(self, evidence: str, source: str) -> float:
+    def read_run(self, run_dir: str | Path, truth: dict | None = None) -> list[Fact]:
+        """Every fact of a run's edge files. truth: (relation, subject, object, negated) → (s, c) from staging DBs."""
+        names = {}                                                          # ID → this paper's name for it
+        for path in self._files(run_dir, "nodes"):
+            for _, eid, label in read_names(path):
+                names.setdefault(eid, label)
+        return [fact for path in self._files(run_dir, "edges") for fact in self.read_file(path, names, truth)]
+
+    def read_file(self, path: str | Path, names: dict | None = None, truth: dict | None = None) -> list[Fact]:
+        return [self._fact(f, names or {}, truth or {}) for f in read_facts(Path(path))]
+
+    def labels(self, run_dir: str | Path) -> dict[str, tuple[str, str]]:
+        """Lowercase entity name or synonym → (type, ID): how a question's words find entities."""
+        return {label.lower(): (etype, eid) for path in self._files(run_dir, "nodes")
+                for etype, eid, label in read_names(path)}
+
+    def _fact(self, f: dict, names: dict, truth: dict) -> Fact:
+        m = f['meta']
+        (stype, sid), (otype, oid) = term(f['subj']), term(f['obj'])
+        subject, obj = _id_key(sid), _id_key(oid)                                       # step 2
+        self.entities.setdefault(subject, {'name': names.get(sid) or sid, 'type': stype})
+        self.entities.setdefault(obj, {'name': names.get(oid) or oid, 'type': otype})
+        negated = m.get('negated', 'False').lower() == 'true'
+        strength, confidence = self._truth(m, negated, truth.get((f['pred'].lower(), subject, obj, negated)))
+        return Fact(name=_make_atom_name(f['pred'], subject, obj), relation=f['pred'], subject=subject, object=obj,
+                    strength=round(strength, 3), confidence=round(confidence, 3),
+                    polarity={'-' if negated else '+'},
+                    scope={k: {v} for k in ('species', 'tissue', 'condition')
+                           if (v := str(m.get(k) or '').strip().strip('"').strip()) and v.lower() not in _NO_VALUE},
+                    meta={**{k: m.get(k, '') for k in _META}, 'negated': negated})
+
+    def _truth(self, m: dict, negated: bool, from_db: tuple | None) -> tuple[float, float]:
+        """Step 3. A negative finding is the same statement with low strength: PLN's "does not hold"."""
+        if from_db:
+            strength, confidence = from_db
+        else:
+            strength = float(m.get('strength', self.default_strength))
+            if negated:
+                strength = 1.0 - strength if 'strength' in m else 0.0
+            confidence = float(m.get('confidence', self.confidence))
+        return strength, discount(confidence, self._weight(m))
+
+    def _weight(self, m: dict) -> float:
         """How much of one source a fact counts: less when predicted or cited."""
         w = 1.0
-        if (evidence or '').strip('"').lower() == 'predicted':
+        if m.get('evidence_kind', '').strip('"').lower() == 'predicted':
             w *= self.weights.get('predicted', 1.0)
-        if (source or '').strip('"').lower() == 'cited':
+        if m.get('evidence_source', '').strip('"').lower() == 'cited':
             w *= self.weights.get('cited', 1.0)
         return w
 
-    def _note_scope(self, name: str, species, tissue, condition) -> None:
-        sc = self.scope.setdefault(name, {'species': set(), 'tissue': set(), 'condition': set()})
-        for k, v in (('species', species), ('tissue', tissue), ('condition', condition)):
-            v = str(v or '').strip().strip('"').strip()
-            if v and v.lower() not in ('none', 'null', 'unknown', 'not stated'):
-                sc[k].add(v)
-
-    # ── MeTTa files ──────────────────────────────────────────────────────────
-
-    def _parse_file(self, path: Path, id_to_name: dict[str, str] | None = None, truth: dict | None = None) -> list[str]:
-        """Atoms of one edge file. A negative finding is the same statement with low strength, as PLN (and
-        PeTTaChainer's spec) writes "does not hold"; predicted and cited facts count as less evidence."""
-        from pln.scope import discount
-        atoms = []
-        for f in _facts(Path(path)):
-            m = f['meta']
-            negated = m.get('negated', 'False').lower() == 'true'
-            strength = float(m.get('strength', self.default_strength))
-            if negated:                                                # the finding's score, read as "does not hold"
-                strength = 1.0 - strength if 'strength' in m else 0.0
-            confidence = float(m.get('confidence', self.confidence))
-            key = (f['pred'].lower(), _id_key(_term(f['subj'])[1]), _id_key(_term(f['obj'])[1]), negated)
-            if truth and key in truth:
-                strength, confidence = truth[key]
-            confidence = discount(confidence, self._weight(m.get('evidence_kind', ''), m.get('evidence_source', '')))
-            self.polarity.setdefault(f['name'], set()).add('-' if negated else '+')
-            self._note_scope(f['name'], m.get('species'), m.get('tissue'), m.get('condition'))
-            atoms.append(self._make_atom(f['pred'], f['subj'], f['obj'], strength, confidence, id_to_name))
-        return atoms
-
-    def _parse_file_meta(self, path: Path) -> dict[str, dict]:
-        """{atom name: {reasoning, source, section, paper_url, negated}} of one edge file, for the audit panel."""
-        return {f['name']: {**{k: f['meta'].get(k, '') for k in ('reasoning', 'source', 'section', 'paper_url')},
-                            'negated': f['meta'].get('negated', 'False').lower() == 'true'}
-                for f in _facts(Path(path))}
-
-    def _files(self, run_dir: str | Path, kind: str) -> list[Path]:
+    @staticmethod
+    def _files(run_dir: str | Path, kind: str) -> list[Path]:
         root = Path(run_dir) / "metta"
         return sorted(root.rglob(f"{kind}_*.metta")) if root.exists() else []
 
-    def load_run_dir(self, run_dir: str | Path, truth: dict | None = None) -> list[str]:
-        """Atoms from a run's MeTTa edge files; truth maps (relation, subject, object, negated) to (s, c)."""
-        id_to_name: dict[str, str] = {}                       # this paper's names (Layer 7 canonical names)
-        for f in self._files(run_dir, "nodes"):
-            for _, eid, label in _node_labels(f):
-                id_to_name.setdefault(eid, label)
-        return [a for f in self._files(run_dir, "edges") for a in self._parse_file(f, id_to_name, truth)]
+    # ── Staging DB: truth values after Layer 7 merged a fact from several papers ──
 
-    def load_atom_meta(self, run_dir: str | Path) -> dict[str, dict]:
-        """{atom name: {reasoning, source, section, paper_url, negated}} for the run's facts."""
-        return {k: v for f in self._files(run_dir, "edges") for k, v in self._parse_file_meta(f).items()}
-
-    def load_labels(self, run_dir: str | Path) -> dict[str, tuple[str, str]]:
-        """Lowercase entity name or synonym → (type, id), from nodes_*.metta files."""
-        return {label.lower(): (etype, eid) for f in self._files(run_dir, "nodes") for etype, eid, label in _node_labels(f)}
-
-    def load_file(self, path: str | Path) -> list[str]:
-        """Atoms of a single MeTTa file."""
-        return self._parse_file(Path(path))
-
-    def _make_atom(self, predicate: str, subj: str, obj: str, strength: float, confidence: float,
-                   id_to_name: dict[str, str] | None = None) -> str:
-        """One triple as a PeTTaChainer atom. An entity is its ontology ID in one form (mesh_d006331), so the
-        same entity from any paper is one atom; its name and type are kept aside for display."""
-        terms = []
-        for expr in (subj, obj):
-            etype, eid = _term(expr)
-            self.entities.setdefault(_id_key(eid), {'name': (id_to_name or {}).get(eid) or eid, 'type': etype})
-            terms.append(_id_key(eid))
-        return (f"(: {_make_atom_name(predicate, *terms)} ({_pascal(predicate)} {terms[0]} {terms[1]}) "
-                f"(STV {strength:.3f} {confidence:.3f}))")
-
-    # ── Staging DB ───────────────────────────────────────────────────────────
-
-    def _db_rows(self, staging_db: str | Path) -> list:
-        """Published triples of a staging DB, negative findings included."""
+    def db_truth(self, staging_db: str | Path) -> dict:
+        """(relation, subject ID, object ID, negated) → (strength, confidence) of the DB's published triples.
+        Strength = the fact's score (1 − score when negated); confidence = the DB's evidence confidence, or
+        N/(N+1) over its N source papers."""
         try:
             conn = sqlite3.connect(str(staging_db), timeout=10)
             conn.row_factory = sqlite3.Row
             rows = conn.execute("SELECT * FROM triples WHERE flagged_for_review=0").fetchall()
             conn.close()
-            return rows
         except Exception:
-            return []
+            return {}
+        truth = {}
+        for r in rows:
+            negated = "negated" in r.keys() and bool(r["negated"])
+            score = float(r["confidence"]) if r["confidence"] is not None else 0.5     # 0 is a real score
+            truth[(str(r["relation"]).lower(), _id_key(r["subject_id"]), _id_key(r["object_id"]), negated)] = \
+                (1.0 - score if negated else score, self._db_confidence(r))
+        return truth
 
     @staticmethod
-    def _negated(row) -> bool:
-        return "negated" in row.keys() and bool(row["negated"])
-
-    @staticmethod
-    def _db_stv(row) -> tuple[float, float]:
-        """Strength = the fact's 5-channel score (1 − score for a negative finding); confidence = the store's
-        per-triple evidence confidence, or N/(N+1) over its sources for a store without it."""
-        score = float(row["confidence"]) if row["confidence"] is not None else 0.5     # 0 is a real score
-        s = 1.0 - score if MeTTaAdapter._negated(row) else score
-        if "evidence_confidence" in row.keys() and row["evidence_confidence"] is not None:
-            return s, float(row["evidence_confidence"])
+    def _db_confidence(r) -> float:
+        if "evidence_confidence" in r.keys() and r["evidence_confidence"] is not None:
+            return float(r["evidence_confidence"])
         try:
-            n = max(1, len(json.loads(row["source_papers"] or "[]")))
+            n = max(1, len(json.loads(r["source_papers"] or "[]")))
         except (ValueError, TypeError):
             n = 1
-        return s, round(n / (n + 1), 4)
-
-    def db_truth(self, staging_db: str | Path) -> dict:
-        """(relation, subject ID, object ID, negated) → (strength, confidence) from the staging DB."""
-        return {(str(r["relation"]).lower(), _id_key(r["subject_id"]), _id_key(r["object_id"]), self._negated(r)):
-                self._db_stv(r) for r in self._db_rows(staging_db)}
+        return round(n / (n + 1), 4)

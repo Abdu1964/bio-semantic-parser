@@ -13,7 +13,6 @@ class PLNConfig:
     # 0: queries run in-process, bounded by their search steps. A timeout makes PeTTaChainer re-add every
     # atom in a new process for each query (seconds per query, minutes for forward chaining).
     backward_timeout:    int   = field(default_factory=lambda: int(os.getenv("PLN_BACKWARD_TIMEOUT", "0")))
-    identity_threshold:  float = field(default_factory=lambda: float(os.getenv("PLN_IDENTITY_THRESHOLD", "0.8")))
     min_confidence:      float = field(default_factory=lambda: float(os.getenv("PLN_MIN_CONFIDENCE", "0.5")))
     mine_min_support:    int   = field(default_factory=lambda: int(os.getenv("PLN_MINE_MIN_SUPPORT", "3")))  # cases a learned rule needs
     mine_min_coverage:   float = field(default_factory=lambda: float(os.getenv("PLN_MINE_MIN_COVERAGE", "0.01")))  # share of R's facts it explains
@@ -26,12 +25,3 @@ class PLNConfig:
     @classmethod
     def from_env(cls) -> "PLNConfig":
         return cls()
-
-    def as_dict(self) -> dict:
-        return {
-            "enabled":            self.enabled,
-            "forward_steps":      self.forward_steps,
-            "backward_timeout":   self.backward_timeout,
-            "identity_threshold": self.identity_threshold,
-            "min_confidence":     self.min_confidence,
-        }

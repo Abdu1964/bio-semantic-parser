@@ -1,16 +1,4 @@
-"""Truth value revision: combine duplicate STV atoms using PLN revision rule."""
-import re
-
-
-_STV_RE = re.compile(r'\(STV\s+([\d.]+)\s+([\d.]+)\)')
-
-
-def parse_stv(atom_str: str) -> tuple[float, float] | None:
-    """Extract (strength, confidence) from an atom string."""
-    m = _STV_RE.search(atom_str)
-    if not m:
-        return None
-    return float(m.group(1)), float(m.group(2))
+"""PLN revision: one truth value from two independent pieces of evidence for the same statement."""
 
 
 def revise(stv1: tuple[float, float], stv2: tuple[float, float]) -> tuple[float, float]:
@@ -30,35 +18,3 @@ def revise(stv1: tuple[float, float], stv2: tuple[float, float]) -> tuple[float,
     # Confidence should be at least as high as either input
     c = max(c, max(c1, c2))
     return min(1.0, s), min(1.0, c)
-
-
-def _atom_key(atom_str: str) -> str:
-    """Strip the STV from an atom to get its structural key for dedup."""
-    return _STV_RE.sub('', atom_str).strip()
-
-
-def revise_atoms(atoms: list[str]) -> list[str]:
-    """One atom per predicate and arguments, truth values combined by revision."""
-    seen: dict[str, tuple[float, float]] = {}
-    originals: dict[str, str] = {}
-
-    for atom in atoms:
-        key = _atom_key(atom)
-        stv = parse_stv(atom)
-        if stv is None:
-            # No STV — keep as-is under its key
-            seen[key] = (1.0, 0.5)
-            originals[key] = atom
-            continue
-        if key in seen:
-            seen[key] = revise(seen[key], stv)
-        else:
-            seen[key] = stv
-            originals[key] = atom
-
-    result = []
-    for key, (s, c) in seen.items():
-        original = originals[key]
-        revised = _STV_RE.sub(f'(STV {s:.3f} {c:.3f})', original)
-        result.append(revised)
-    return result

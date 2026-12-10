@@ -167,7 +167,7 @@ def _write_pln_page(pln, run_dirs: list[Path], out: Path) -> None:
     backward = {tuple((_parse_result(v["atom"]) or [None] * 4)[1:4]): v for v in pln.backward_found().values()}
     meaning = {r["name"]: r.get("meaning", "") for r in pln._forward.rule_info()}
     name_of = lambda key: nodes.get(by_key.get(key, ""), {}).get("name") or key
-    papers_of = lambda fact: sorted({_TS_PREFIX_RE.sub('', p) for p in pln._fact_papers.get(fact, [])})
+    papers_of = lambda fact: sorted({_TS_PREFIX_RE.sub('', p) for p in pln.fact_papers(fact)})
 
     inferred = pln.inferred()
     by_proof = {}                                   # a derived premise's proof → its own statement and STV

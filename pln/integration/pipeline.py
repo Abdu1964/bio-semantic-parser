@@ -33,7 +33,7 @@ def run(
         inferred = pln.inferred()
         pln.save_inferred(run_dir)
         return {
-            "stv_all":        list(pln._original_atoms),  # the paper's facts with their truth values
+            "stv_all":        pln.original_atoms(),  # the paper's facts with their truth values
             "derived":        inferred,                   # what the rules add
             "contradictions": [],
             "revised":        0,
