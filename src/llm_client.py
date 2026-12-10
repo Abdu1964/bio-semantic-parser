@@ -1,10 +1,18 @@
-"""Shared LLM client — OpenAI-compatible, wall-clock timeout, global concurrency cap."""
+"""Shared LLM client — OpenAI-compatible, wall-clock timeout, global concurrency cap.
+
+Answers to temperature-0 requests are kept by request (model, messages, max_tokens, format) in LLM_CACHE_PATH:
+the same request gets the same answer without a call, so a re-run of a paper calls the LLM only for what changed.
+LLM_CACHE=false turns this off; deleting the file starts over."""
 import concurrent.futures
 import contextlib
+import hashlib
 import json
 import os
 import re
+import sqlite3
 import threading
+import types
+from pathlib import Path
 
 import httpx
 from openai import OpenAI
@@ -44,6 +52,50 @@ def make_client() -> OpenAI:
     )
 
 
+_CACHE_ON   = os.getenv("LLM_CACHE", "true").lower() == "true"
+_CACHE_PATH = Path(os.getenv("LLM_CACHE_PATH", "data/llm_cache.db"))
+_cache_lock = threading.Lock()
+
+
+def _cache_key(kw: dict) -> str | None:
+    """Key of a request whose answer can be kept: temperature 0 only."""
+    if not _CACHE_ON or kw.get("temperature") != 0 or os.getenv("PYTEST_CURRENT_TEST"):     # tests mock the LLM
+        return None
+    req = {k: kw.get(k) for k in ("model", "messages", "max_tokens", "response_format")}
+    return hashlib.sha256(json.dumps(req, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _cache(key: str, answer: str | None = None) -> str | None:
+    """The kept answer for key; with answer, keep it. None when there is none or the file cannot be used."""
+    try:
+        with _cache_lock:
+            _CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+            db = sqlite3.connect(_CACHE_PATH, timeout=30)
+            try:
+                db.execute("CREATE TABLE IF NOT EXISTS answers (key TEXT PRIMARY KEY, answer TEXT)")
+                if answer is not None:
+                    db.execute("INSERT OR REPLACE INTO answers VALUES (?, ?)", (key, answer))
+                    db.commit()
+                    return answer
+                row = db.execute("SELECT answer FROM answers WHERE key = ?", (key,)).fetchone()
+                return row[0] if row else None
+            finally:
+                db.close()
+    except sqlite3.Error:
+        return None
+
+
+def cached_create(client, **kw):
+    """client.chat.completions.create(**kw), answered from the kept answers when the same request was made before."""
+    key = _cache_key(kw)
+    if key and (answer := _cache(key)) is not None:
+        return types.SimpleNamespace(choices=[types.SimpleNamespace(message=types.SimpleNamespace(content=answer))])
+    response = client.chat.completions.create(**kw)
+    if key and (response.choices[0].message.content or ""):
+        _cache(key, response.choices[0].message.content)
+    return response
+
+
 _RETRY_WAIT       = int(os.getenv("LLM_RETRY_WAIT",       "60"))
 _RETRY_BUDGET     = int(os.getenv("LLM_RETRY_BUDGET",     "5"))
 # Stagger completions to prevent burst arrivals that trigger vLLM scheduler freeze.
@@ -78,6 +130,9 @@ def call_llm(
     )
     if json_mode:
         kwargs["response_format"] = {"type": "json_object"}
+    key = _cache_key(kwargs)
+    if key and (answer := _cache(key)) is not None:
+        return answer
 
     for attempt in range(_RETRY_BUDGET + 1):
         client = make_client()
@@ -101,7 +156,10 @@ def call_llm(
             response = future.result(timeout=_wall_timeout)
             if _COMPLETION_DELAY > 0:
                 _time.sleep(_COMPLETION_DELAY)
-            return response.choices[0].message.content or ""
+            answer = response.choices[0].message.content or ""
+            if key and answer and (not json_mode or _is_json(answer)):     # a cut-off answer is asked again
+                _cache(key, answer)
+            return answer
         except concurrent.futures.TimeoutError:
             # Best-effort cancellation; the underlying request may still be in flight.
             future.cancel()
@@ -123,6 +181,14 @@ def call_llm(
                 pass
             pool.shutdown(wait=False, cancel_futures=True)
             _global_sem.release()
+
+
+def _is_json(raw: str) -> bool:
+    try:
+        parse_json(raw)
+        return True
+    except (ValueError, TypeError):
+        return False
 
 
 def parse_json(raw: str) -> dict:

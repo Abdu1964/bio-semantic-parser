@@ -1,5 +1,6 @@
 """Shared node display-name resolution for Layer 8 writers and the unified exporter."""
 import os
+from src.llm_client import cached_create
 from collections import Counter
 
 _COMPRESS_ENABLED   = os.getenv("NODE_NAME_COMPRESS_ENABLED", "true").strip().lower() in ("1", "true", "yes")
@@ -35,7 +36,7 @@ def _compress_name(text: str) -> str:
     short = _truncate(text, _COMPRESS_MAX_WORDS)
     if _COMPRESS_ENABLED:
         try:
-            resp = _get_client().chat.completions.create(
+            resp = cached_create(_get_client(), 
                 model=_LLM_MODEL,
                 temperature=0.0,
                 max_tokens=16,

@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+from src.llm_client import cached_create
 from typing import Optional
 
 logger = logging.getLogger(__name__)
@@ -27,7 +28,7 @@ def _get_client():
 
 def _call_llm(prompt: str, max_tokens: int = 120) -> str:
     try:
-        resp = _get_client().chat.completions.create(
+        resp = cached_create(_get_client(), 
             model=_LLM_MODEL,
             temperature=0.0,
             max_tokens=max_tokens,
