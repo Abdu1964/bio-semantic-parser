@@ -35,6 +35,20 @@ class ReasoningResult:
         }
 
 
+def knowledge_step(atoms: list[str], n_entities: int, n_relations: int, sources: list[dict]) -> dict:
+    """The trace's first step: what the atomspace holds."""
+    return {
+        'step': 'Knowledge', 'ms': None,
+        'detail': (f"{len(atoms)} fact(s) about {n_entities} entities, {n_relations} relation types, "
+                   f"from {len(sources)} paper(s) in the atomspace"),
+        'explain': ("Each fact the pipeline extracted is read from its paper's MeTTa edge files and becomes one atom "
+                    "(: name (Predicate subject object) (STV strength confidence)). Strength is the fact's confidence "
+                    "score from the pipeline (Layer 7, kept in the triple store); confidence is N/(N+1) for the N papers "
+                    "that state it. A fact found in no database keeps the default STV 0.5 0.5. Repeated facts are "
+                    "merged by truth-value revision. These atoms are the only knowledge PLN reasons over."),
+        'data': {'sources': sources, 'atoms': atoms[:500], 'atoms_total': len(atoms)}}
+
+
 class PLNReasoner:
     """Combines forward chaining + backward query to answer NL questions over the KG."""
 

@@ -21,6 +21,19 @@ def _parse_atom(atom_str: str) -> dict | None:
     }
 
 
+def graph_meta(atom_meta: dict, derivations: dict, backward_found: dict) -> dict:
+    """The graph page's details per atom: a stated fact's lines, an inferred triple's proof and how it was found."""
+    meta = dict(atom_meta)
+    empty = {'reasoning': '', 'source': '', 'section': '', 'paper_url': ''}
+    for name, proof in derivations.items():
+        meta[name] = {**empty, '_proof': proof, '_via': 'forward'}
+    for name, found in backward_found.items():
+        meta.setdefault(name, {**empty, '_via': 'backward', '_question': found['question'],
+                               '_proof': {'rule': found['rule'], 'premise1': (found['premises'] + [''])[0],
+                                          'premise2': (found['premises'] + ['', ''])[1]}})
+    return meta
+
+
 class PLNWriter:
     """Writes PLN atomspace (facts + inferred) to output files."""
 

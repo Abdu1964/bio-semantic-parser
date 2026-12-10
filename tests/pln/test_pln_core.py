@@ -41,14 +41,14 @@ def papers(tmp_path):
 
 def test_same_id_is_one_entity_across_papers(papers):
     ad = MeTTaAdapter()
-    atoms = ad.load_run_dir(papers[0]) + ad.load_run_dir(papers[1])
+    atoms = [f.atom for p in papers for f in ad.read_run(p)]
     assert "mesh_d2" in atoms[0] and "mesh_d2" in atoms[1]          # 'Heart disease' and 'Heart diseases'
     assert set(ad.entities) == {"mesh_d1", "mesh_d2", "mesh_d3"}
 
 
 def test_strength_comes_from_the_pipeline_score(papers):
     ad = MeTTaAdapter()
-    atom = ad.load_run_dir(papers[0])[0]                                 # the (strength …) line Layer 8 writes
+    atom = ad.read_run(papers[0])[0].atom                                 # the (strength …) line Layer 8 writes
     assert atom.endswith("(STV 0.900 0.500))")
 
 
@@ -65,7 +65,7 @@ def test_store_evidence_confidence_is_read(tmp_path):
 def test_malformed_predicates_are_skipped(tmp_path):
     f = tmp_path / "edges_x.metta"
     f.write_text("(: odd (Causes a b) (STV 1 1))\n(causes (disease A) (disease B))\n")
-    atoms = MeTTaAdapter()._parse_file(f)
+    atoms = [x.atom for x in MeTTaAdapter().read_file(f)]
     assert len(atoms) == 1 and "(Causes a b)" in atoms[0]
 
 
@@ -135,12 +135,12 @@ def test_negative_findings_load_as_facts_and_metadata_is_read(tmp_path):
     t1, t2 = "(causes (disease A) (disease B))", "(causes (disease A) (disease C))"
     f.write_text(f"{t1}\n(negated {t1} False)\n(paper_url {t1} https://example.org/p1)\n"
                  f"{t2}\n(negated {t2} True)\n")
-    ad = MeTTaAdapter()
-    atoms = ad._parse_file(f)
+    facts = MeTTaAdapter().read_file(f)
+    atoms = [x.atom for x in facts]
     assert len(atoms) == 2                                          # "A does not cause C" is evidence too
-    assert "(Causes a c) (STV 0.000" in atoms[1] and ad.polarity["causes_a_c"] == {"-"}
-    assert ad._parse_file_meta(f)["causes_a_b"]["paper_url"] == "https://example.org/p1"
-    assert ad._parse_file_meta(f)["causes_a_c"]["negated"] is True
+    assert "(Causes a c) (STV 0.000" in atoms[1] and facts[1].polarity == {"-"}
+    assert facts[0].meta["paper_url"] == "https://example.org/p1"
+    assert facts[1].meta["negated"] is True
 
 
 @needs_petta
@@ -184,7 +184,7 @@ def test_predicted_and_cited_facts_count_as_less_evidence(tmp_path):
     t1, t2, t3 = "(causes (disease A) (disease B))", "(causes (disease A) (disease C))", "(causes (disease A) (disease D))"
     f.write_text(f"{t1}\n(evidence_kind {t1} measured)\n(evidence_source {t1} study)\n"
                  f"{t2}\n(evidence_kind {t2} predicted)\n{t3}\n(evidence_kind {t3} predicted)\n(evidence_source {t3} cited)\n")
-    atoms = MeTTaAdapter(weights={"predicted": 0.5, "cited": 0.5})._parse_file(f)
+    atoms = [x.atom for x in MeTTaAdapter(weights={"predicted": 0.5, "cited": 0.5}).read_file(f)]
     conf = [float(a.rsplit(" ", 1)[1].rstrip(")")) for a in atoms]
     assert conf[0] == 0.5 and conf[1] < conf[0] and conf[2] < conf[1]       # strength (the score) is unchanged
     assert all("(STV 0.500" in a for a in atoms)

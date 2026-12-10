@@ -34,7 +34,7 @@ def _collect_exprs(lines: list[str]):
         yield ' '.join(buf).strip()
 
 
-from pln.bridge.metta_adapter import _split_top_level as _split_top      # top-level parts of an expression body
+from pln.bridge.metta_reader import split_top_level as _split_top      # top-level parts of an expression body
 
 
 def _parse_result(result: str):
