@@ -331,14 +331,17 @@ def _completion(messages: list):
     def create(max_tokens):
         return _client().chat.completions.create(model=_MODEL, messages=messages, temperature=_TEMPERATURE,
                                                  max_tokens=max_tokens, response_format={"type": "json_object"})
-    try:
-        return create(_OUT_RESERVE)
-    except Exception as exc:
-        m = _CONTEXT_ERROR.search(str(exc))
-        room = int(m.group(1)) - int(m.group(2)) - 64 if m else 0     # "at least": keep a margin
-        if room < _MIN_ANSWER:
-            raise
-        return create(room)
+    max_tokens = _OUT_RESERVE
+    while True:
+        try:
+            return create(max_tokens)
+        except Exception as exc:
+            # the server counts "at least" N prompt tokens and may report more on the next try: ask with less each time
+            m = _CONTEXT_ERROR.search(str(exc))
+            room = int(m.group(1)) - int(m.group(2)) - 256 if m else 0
+            if room < _MIN_ANSWER or room >= max_tokens:
+                raise
+            max_tokens = room
 
 
 def _in_parts(chunk: dict, depth: int, relations: list) -> list:
