@@ -792,7 +792,7 @@ def extract_batch(chunks: list) -> list:
         i, chunk = args
         chunk_index = chunk.get("chunk_index", i)
 
-        if chunk_index in _completed:
+        if chunk_index in _completed and not _completed[chunk_index].get("rejected"):   # a rejected one is tried again
             cached    = _completed[chunk_index]
             relations = [BiologicalRelation(**r) for r in cached.get("relations", [])]
             return i, ExtractionResult(

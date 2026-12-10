@@ -272,6 +272,34 @@ def clear_substeps_from(doc_id: str, layer: int, from_step: int) -> None:
     meta_path.write_text(json.dumps(meta, indent=2, default=str))
 
 
+def rejected_chunks(doc_id: str) -> int:
+    """How many chunks the Layer 6 checkpoint holds as rejected."""
+    try:
+        return sum(1 for r in json.loads(_layer_file(doc_id, 6).read_text()) if r.get("rejected"))
+    except Exception:
+        return 0
+
+
+def reopen_from(doc_id: str, layer: int) -> None:
+    """Layers >= layer run again on the next run: their files, sub-steps and meta entries are removed."""
+    meta_path = _meta_file(doc_id)
+    try:
+        meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
+    except Exception:
+        meta = {}
+    for l in (3, 4, 6, 7, 8):
+        if l >= layer:
+            _layer_file(doc_id, l).unlink(missing_ok=True)
+    substeps = meta.get("substeps", {})
+    for key in [k for k in substeps if int(k) >= layer]:
+        for step in substeps.pop(key):
+            _substep_file(doc_id, int(key), step).unlink(missing_ok=True)
+    meta["completed_layers"] = [l for l in meta.get("completed_layers", []) if l < layer]
+    meta["last_layer"] = max(meta["completed_layers"], default=None)
+    if meta_path.parent.exists():
+        meta_path.write_text(json.dumps(meta, indent=2, default=str))
+
+
 # ── Load ──────────────────────────────────────────────────────────────────────
 
 def load(doc_id: str, layer: int) -> Any | None:

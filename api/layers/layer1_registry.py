@@ -87,6 +87,9 @@ def run_layer1(emit, input_type, input_value, source_name, output_format, regist
                           "data": {"kind": "text"}})
                 else:
                     _completed_layers = _raw
+                from src.pipeline_checkpoint import rejected_chunks
+                if 6 in _completed_layers and rejected_chunks(doc_id):     # resume at Layer 6 to try them again
+                    _completed_layers = [l for l in _completed_layers if l <= 6]
             except Exception:
                 pass
         if _completed_layers:

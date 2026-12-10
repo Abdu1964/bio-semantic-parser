@@ -4,6 +4,39 @@ from pathlib import Path
 from api.pipeline_utils import _emit, _log, _pre, _post, _ckpt
 
 
+def _save_results(path, results):
+    import json
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps([{"relations": [r.model_dump() for r in er.relations], "rejected": er.rejected,
+                                 "rejection_reason": er.rejection_reason} for er in results], default=str),
+                    encoding="utf-8")
+
+
+def _retry_rejected(emit, doc_id, chunks, results, completed_layers, path) -> int:
+    """Chunks the checkpoint holds as rejected are extracted again; when any now succeeds, the checkpoint is
+    updated and Layers 7-8 run again, else their checkpoints are used. Returns how many succeeded."""
+    from src.extraction.extractor import extract_batch
+    from src.pipeline_checkpoint import completed_layers as saved_layers, reopen_from
+    redo = [i for i, r in enumerate(results[:len(chunks)]) if r.rejected]
+    if redo:
+        _log(emit, 6, f"Extracting {len(redo)} chunk(s) the last run rejected again…")
+    fixed = 0
+    for i in redo:
+        r = extract_batch([chunks[i]])[0]
+        if not r.rejected:
+            results[i] = r
+            fixed += 1
+    if redo:
+        _log(emit, 6, f"{fixed} of {len(redo)} rejected chunk(s) extracted now")
+    if fixed:
+        _save_results(path, results)
+        reopen_from(doc_id, 7)
+        completed_layers[:] = [l for l in completed_layers if l < 6]   # Layer 7 starts from a fresh staging DB
+    else:
+        completed_layers[:] = saved_layers(doc_id)                     # Layer 1 held back 7-8 for this retry
+    return fixed
+
+
 def run_layer6(emit, doc_id, _safe_id, tagged_chunks, _completed_layers):
     """Extract biological relations with the LLM and return results list, or None on error.
 
@@ -39,6 +72,7 @@ def run_layer6(emit, doc_id, _safe_id, tagged_chunks, _completed_layers):
                         pass
                 if _loaded:
                     results = _loaded
+                    _retry_rejected(emit, doc_id, tagged_chunks, results, _completed_layers, _l6_results_path)
                     if _l6_figures_path.exists():          # figure results pair with these chunks
                         tagged_chunks.extend(_jj6.loads(_l6_figures_path.read_text(encoding="utf-8")))
                     _emit(emit, 6, "done", f"Checkpoint — {len(results)} extraction results loaded ✓", {})
@@ -131,15 +165,7 @@ def run_layer6(emit, doc_id, _safe_id, tagged_chunks, _completed_layers):
             "Negated relations correctly propagated from Layer 4 flag",
         ])
         try:
-            import json as _jj6
-            _l6_results_path.parent.mkdir(parents=True, exist_ok=True)
-            _l6_results_path.write_text(
-                _jj6.dumps([{"relations": [r.model_dump() for r in er.relations],
-                             "rejected": er.rejected,
-                             "rejection_reason": er.rejection_reason}
-                            for er in results], default=str),
-                encoding="utf-8"
-            )
+            _save_results(_l6_results_path, results)
         except Exception:
             pass
         _ckpt(doc_id, 6)
