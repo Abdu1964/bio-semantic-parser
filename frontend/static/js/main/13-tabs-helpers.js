@@ -203,7 +203,8 @@ function exportUnifiedKG(fmt) {
     console.error('Could not read paper filter from iframe:', e);
   }
 
-  exportDownload('/api/export/unified', { db, format: fmt, paper: paper }, `unified_kg_${db}.${ext}`);
+  const name = fmt === 'atomspace' ? `atomspace_${paper || 'all_papers'}.zip` : `unified_kg_${db}.${ext}`;
+  exportDownload('/api/export/unified', { db, format: fmt, paper: paper }, name);
   // Close the menu
   document.querySelectorAll('#unified-export-menu').forEach(m => m.classList.remove('open'));
 }

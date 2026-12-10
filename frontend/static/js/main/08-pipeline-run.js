@@ -88,22 +88,23 @@ async function startRun() {
   const src  = document.getElementById('smart-input').dataset.source || '';
 
   if (!isPdf && !val) { alert('Enter a paper ID, URL, or upload a PDF.'); return; }
-  if (isPdf && !pdfFile) { alert('Select a PDF file.'); return; }
+  const fileName = pdfFile?.name || savedUpload;      // a local file, or one uploaded before
+  if (isPdf && !fileName) { alert('Select a file from your computer or one uploaded before.'); return; }
 
   // ── Pre-run checkpoint check ────────────────────────────────────────────────
   // Works for both PMC/PubMed IDs and PDFs.
   if (!_skipCheckpointCheck) {
     try {
       let ckUrl;
-      if (isPdf && pdfFile) {
-        ckUrl = `/api/checkpoint-status?filename=${encodeURIComponent(pdfFile.name)}`;
+      if (isPdf && fileName) {
+        ckUrl = `/api/checkpoint-status?filename=${encodeURIComponent(fileName)}`;
       } else if (val) {
         ckUrl = `/api/checkpoint-status?doc_id=${encodeURIComponent(val)}`;
       }
       if (ckUrl) {
         const ck = await fetch(ckUrl).then(r => r.json());
         if (ck.has_checkpoint && (ck.completed_layers || []).length > 0) {
-          const displayId = isPdf ? (pdfFile?.name || val) : val;
+          const displayId = isPdf ? (fileName || val) : val;
           _showPreRunLayerSelector(ck.doc_id || val, ck.completed_layers || [], ck.next_layer, displayId, ck.substeps || {});
           return;
         }
@@ -121,7 +122,7 @@ async function startRun() {
   setBtn(true);
   setStatus('running','Running…');
   // Immediately show "Starting…" in simple view before first layer event arrives
-  const _paperLabel = isPdf ? (pdfFile?.name || 'PDF') : val;
+  const _paperLabel = isPdf ? (fileName || 'PDF') : val;
   initSimpleProcessing(_paperLabel);
   if (viewMode === 'detail') enterFullscreen();
 
@@ -133,6 +134,9 @@ async function startRun() {
     fd.append('input_type',  'pdf');
     fd.append('input_value', '');
     fd.append('pdf_file',    pdfFile);
+  } else if (isPdf && savedUpload) {
+    fd.append('input_type',  'pdf');
+    fd.append('input_value', savedUpload);     // the server runs its stored copy
   } else {
     // If user explicitly selected a source via chip — trust that
     let type = selectedSource || src || '';

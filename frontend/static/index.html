@@ -398,12 +398,19 @@ async function _regenerateUnifiedPLN(btn) {
           <button id="pdf-clear" onclick="clearPdf()" style="display:none;background:none;border:none;color:var(--text3);font-size:16px;cursor:pointer;padding:2px 6px;border-radius:5px" title="Remove PDF">✕</button>
         </div>
         <input type="file" id="pdf-input" accept=".pdf,.docx,.epub,.xml,.nxml,.json,.html,.htm,.md,.txt,.png,.jpg,.jpeg,.tif,.tiff,.gif,.bmp,.webp,.zip,.gz,.tgz,.tar,.bz2,.xz" style="display:none" onchange="onFileSelect(this)">
+        <div style="display:flex;align-items:center;gap:8px;margin-top:8px">
+          <span style="font-size:12px;color:var(--text3);white-space:nowrap">or a file uploaded before:</span>
+          <select id="saved-uploads" onchange="onSavedSelect(this)"
+            style="flex:1;min-width:0;padding:5px 8px;border-radius:6px;border:1px solid var(--border);background:var(--bg2);color:var(--text);font-size:12px">
+            <option value="">— choose (newest first) —</option>
+          </select>
+        </div>
       </div>
 
       <div class="input-divider"></div>
 
       <div class="input-bottom">
-        <button class="sources-btn" id="pdf-toggle-link" onclick="togglePdfMode()">Upload PDF</button>
+        <button class="sources-btn" id="pdf-toggle-link" onclick="togglePdfMode()">Upload or saved file</button>
         <div class="fmt-group">
           <button class="fmt-chip" onclick="setFmt('neo4j',this)">Neo4j</button>
           <button class="fmt-chip" onclick="setFmt('metta',this)">MeTTa</button>
@@ -626,6 +633,11 @@ async function _regenerateUnifiedPLN(btn) {
       </div>
     </div>
 
+    <!-- This run's atomspace: nodes with their definitions, typed edges, PLN atoms -->
+    <div id="run-export" style="display:none;margin-top:10px">
+      <button class="fmt-chip" onclick="exportRunAtomspace()"
+        title="Nodes with names, types and sources; typed edges; PLN atoms with truth values">⬇ This paper's atomspace (.zip)</button>
+    </div>
 
     <!-- Inline verification summary (always visible after run) -->
     <div id="ver-content" style="display:none;margin-top:12px"></div>
@@ -821,6 +833,7 @@ async function _regenerateUnifiedPLN(btn) {
       <div class="qb-export-menu" id="unified-export-menu">
         <button onclick="exportUnifiedKG('json')">JSON</button>
         <button onclick="exportUnifiedKG('metta')">MeTTa (.metta)</button>
+        <button onclick="exportUnifiedKG('atomspace')" title="Nodes with names, types and sources; typed edges; PLN atoms with truth values">Full atomspace (.zip)</button>
       </div>
     </div>
   </div>

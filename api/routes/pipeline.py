@@ -1,4 +1,4 @@
-"""Routes: /api/run, /api/run/test, /api/stop, /ws/{run_id}."""
+"""Routes: /api/run, /api/run/test, /api/stop, /api/uploads, /ws/{run_id}."""
 import asyncio
 import json
 import shutil
@@ -231,6 +231,15 @@ async def stop_run(run_id: str = Form(...)):
     return JSONResponse({"ok": True})
 
 
+@router.get("/api/uploads")
+async def list_uploads():
+    """Files uploaded for earlier runs, newest first; a run can use one again by its name."""
+    upload_dir = _ROOT / "data" / "uploads"
+    files = sorted((p for p in upload_dir.iterdir() if p.is_file()), key=lambda p: -p.stat().st_mtime) \
+        if upload_dir.is_dir() else []
+    return [{"name": p.name, "size": p.stat().st_size, "modified": p.stat().st_mtime} for p in files]
+
+
 @router.post("/api/run")
 async def start_run(
     input_type:    str = Form(...),
@@ -244,12 +253,19 @@ async def start_run(
     _queues[run_id]     = asyncio.Queue()
     _stop_flags[run_id] = False
 
+    upload_dir = _ROOT / "data" / "uploads"
     if input_type == "pdf" and pdf_file:
-        upload_dir = _ROOT / "data" / "uploads"
         upload_dir.mkdir(parents=True, exist_ok=True)
         dest = upload_dir / Path(pdf_file.filename).name     # no directory parts from the client
         with open(dest, "wb") as f:
             shutil.copyfileobj(pdf_file.file, f)
+        input_value = str(dest)
+    elif input_type == "pdf":                                # a file uploaded before, chosen by name
+        dest = upload_dir / Path(input_value).name
+        if not input_value or not dest.is_file():
+            _queues.pop(run_id, None)
+            _stop_flags.pop(run_id, None)
+            return JSONResponse({"error": f"No uploaded file named {input_value!r}"}, status_code=404)
         input_value = str(dest)
 
     loop = asyncio.get_event_loop()

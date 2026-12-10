@@ -29,13 +29,50 @@ function showPdf() {
   badge.textContent = 'PDF'; badge.className = 'detect-badge pdf';
   const link = document.getElementById('pdf-toggle-link');
   if (link) { link.textContent = '✕ Cancel PDF upload'; link.style.color = 'var(--red)'; }
+  loadSavedUploads();
+}
+
+async function loadSavedUploads() {
+  const sel = document.getElementById('saved-uploads');
+  if (!sel) return;
+  try {
+    const files = await fetch('/api/uploads').then(r => r.json());     // newest first
+    sel.innerHTML = '<option value="">— choose (newest first) —</option>' + files.map(f => {
+      const when = new Date(f.modified * 1000).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'});
+      const size = f.size >= 1e6 ? (f.size / 1e6).toFixed(1) + ' MB' : Math.ceil(f.size / 1e3) + ' KB';
+      const opt = document.createElement('option');
+      opt.value = f.name; opt.textContent = `${f.name} — ${when}, ${size}`;
+      return opt.outerHTML;
+    }).join('');
+    sel.value = savedUpload;
+  } catch (e) { /* list unavailable: a local file can still be chosen */ }
+}
+
+function onSavedSelect(sel) {
+  savedUpload = sel.value;
+  if (!savedUpload) { clearPdf(); showPdf(); return; }
+  pdfFile = null;
+  document.getElementById('pdf-input').value = '';
+  document.getElementById('pdf-name').textContent = 'Uploaded before: ' + savedUpload;
+  document.getElementById('pdf-clear').style.display = 'inline';
+  isPdf = true;
+}
+
+function _localFileChosen(f) {
+  pdfFile = f;
+  savedUpload = '';
+  const sel = document.getElementById('saved-uploads');
+  if (sel) sel.value = '';
+  document.getElementById('pdf-name').textContent = f.name;
+  document.getElementById('pdf-clear').style.display = 'inline';
+  isPdf = true;
 }
 
 function togglePdfMode() {
   if (isPdf || document.getElementById('pdf-row').style.display !== 'none') {
     clearPdf();
     const link = document.getElementById('pdf-toggle-link');
-    if (link) { link.textContent = 'Upload PDF'; link.style.color = ''; }
+    if (link) { link.textContent = 'Upload or saved file'; link.style.color = ''; }
   } else {
     showPdf();
   }
@@ -43,14 +80,14 @@ function togglePdfMode() {
 
 function onFileSelect(input) {
   if (!input.files.length) return;
-  pdfFile = input.files[0];
-  document.getElementById('pdf-name').textContent = pdfFile.name;
-  document.getElementById('pdf-clear').style.display = 'inline';
-  isPdf = true;
+  _localFileChosen(input.files[0]);
 }
 
 function clearPdf() {
   pdfFile = null;
+  savedUpload = '';
+  const sel = document.getElementById('saved-uploads');
+  if (sel) sel.value = '';
   isPdf   = false;
   selectedSource = '';
   document.getElementById('pdf-input').value = '';
@@ -63,7 +100,7 @@ function clearPdf() {
   inp.placeholder = 'PMC6746067 · 25062748 · 10.1016/j.cell.2023... · https://...';
   inp.focus();
   const link = document.getElementById('pdf-toggle-link');
-  if (link) { link.textContent = 'Upload PDF'; link.style.color = ''; }
+  if (link) { link.textContent = 'Upload or saved file'; link.style.color = ''; }
 }
 
 const _UPLOAD_EXT = '.pdf,.docx,.epub,.xml,.nxml,.json,.html,.htm,.md,.txt,.png,.jpg,.jpeg,.tif,.tiff,.gif,.bmp,.webp,.zip,.gz,.tgz,.tar,.bz2,.xz'.split(',');
@@ -72,11 +109,8 @@ function onDrop(e) {
   e.preventDefault();
   const f = e.dataTransfer.files[0];
   if (f && _UPLOAD_EXT.some(ext => f.name.toLowerCase().endsWith(ext))) {
-    pdfFile = f;
-    document.getElementById('pdf-name').textContent = f.name;
-    document.getElementById('pdf-clear').style.display = 'inline';
+    _localFileChosen(f);
     document.getElementById('drop-zone').style.color = '';
-    isPdf = true;
   }
 }
 
