@@ -82,9 +82,11 @@ _TIME_IN_NAME = re.compile(rf"^\s*({_TIME})\b\s+|\s+({_TIME})\s*$", re.I)
 def _tags_label_convention(ocr: str) -> bool:
     """Whether the figure labels its items with a trailing source in brackets ('X (GO)', 'Y (MSigDB)'):
     three or more different label lines end that way, so a trailing bracket on a name is a source, not part of
-    it. Lines OCR repeats (axis scales, legends read twice) count once."""
+    it. Lines OCR repeats (axis scales, legends read twice) count once. Not when dropping the brackets would
+    make different labels the same ('Cancer (Ovarian)', 'Cancer (Breast)'): there the bracket is part of the name."""
     lines = {line.strip() for line in (ocr or "").splitlines() if _TRAILING_PAREN.search(line)}
-    return len(lines) >= 3
+    bases = {_TRAILING_PAREN.sub("", line).strip().lower() for line in lines}
+    return len(lines) >= 3 and len(bases) == len(lines)
 
 
 def _clean_name(name: str, tagged: bool = False) -> str:
@@ -346,7 +348,9 @@ def read_figure(image: bytes, caption: str = "", label: str = "", context: set =
     checkable = available() or context or (caption or "").strip()          # OCR, paper text or a caption
     known = (tokens(ocr + " " + user) | (context or set())) if checkable else None
     relations, invalid, ungrounded, not_entities = [], 0, 0, 0
-    tagged = _tags_label_convention(ocr)
+    names = [r.get(s) for r in data.get("relations") or [] if isinstance(r, dict)
+             for s in ("subject_name", "object_name") if isinstance(r.get(s), str)]
+    tagged = _tags_label_convention(ocr) or _tags_label_convention("\n".join(names))   # OCR, else the names read
     figure_species = _organism(str(data.get("species") or ""))
     if kind in ("diagram", "chart", "table"):
         for r in data.get("relations") or []:
