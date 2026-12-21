@@ -54,13 +54,32 @@ def _run(input_type, input_value, output_format, emit, run_id, source_name,
             return True
         return False
 
+    import time
+    from src.llm_client import llm_stats
+    timings: dict = {}
+
+    def _timed(layer, fn, *args, **kwargs):
+        """Runs one layer; logs its minutes and LLM use (calls, cache hits, minutes waiting on throttles / in the LLM).
+        LLM figures are server-wide, so they include any other run at the same time."""
+        t0, s0 = time.time(), llm_stats()
+        out = fn(*args, **kwargs)
+        s1 = llm_stats()
+        timings[layer] = time.time() - t0
+        msg = f"Layer {layer} done in {timings[layer] / 60:.1f} min"
+        if s1["calls"] + s1["cached"] > s0["calls"] + s0["cached"]:
+            msg += (f" — LLM {s1['calls'] - s0['calls']} calls, {s1['cached'] - s0['cached']} cached, "
+                    f"{(s1['wait'] - s0['wait']) / 60:.1f} min waiting, {(s1['busy'] - s0['busy']) / 60:.1f} min in LLM")
+        emit({"layer": layer, "status": "log", "message": msg, "data": {"kind": "timing"}})
+        sys.stderr.write(f"[timing] {msg}\n")
+        return out
+
     from src.scheduler.scheduler import Scheduler
     from src.registry.registry import SourceRegistry
     registry  = SourceRegistry()
     scheduler = Scheduler(registry)
 
     # Layer 1 — source registry + checkpoint detection
-    l1 = run_layer1(emit, input_type, input_value, source_name, output_format, registry, scheduler)
+    l1 = _timed(1, run_layer1, emit, input_type, input_value, source_name, output_format, registry, scheduler)
     if l1 is None: return
     source, doc_id, fetch_url, paper_url = (l1["source"], l1["doc_id"],
                                              l1["fetch_url"], l1["paper_url"])
@@ -68,36 +87,40 @@ def _run(input_type, input_value, output_format, emit, run_id, source_name,
     if _check_stop(1): return
 
     # Layer 2 — deduplication + resume
-    l2 = run_layer2(emit, doc_id, _safe_id, _completed_layers, output_format, scheduler)
+    l2 = _timed(2, run_layer2, emit, doc_id, _safe_id, _completed_layers, output_format, scheduler)
     if l2 is None: return
     if _check_stop(2): return
 
     # Layer 3 — fetch + chunk
-    l3 = run_layer3(emit, doc_id, _safe_id, fetch_url, source, paper_url, _completed_layers)
+    l3 = _timed(3, run_layer3, emit, doc_id, _safe_id, fetch_url, source, paper_url, _completed_layers)
     if l3 is None: return
     chunks, title = l3
     if _check_stop(3): return
 
     # Layer 4 — NER ensemble
-    tagged_chunks = run_layer4(emit, doc_id, _safe_id, chunks, _completed_layers)
+    tagged_chunks = _timed(4, run_layer4, emit, doc_id, _safe_id, chunks, _completed_layers)
     if tagged_chunks is None: return
     if _check_stop(4): return
 
     # Layer 5 — taxonomy schema
-    if run_layer5(emit, doc_id, tagged_chunks, _completed_layers) is None: return
+    if _timed(5, run_layer5, emit, doc_id, tagged_chunks, _completed_layers) is None: return
     if _check_stop(5): return
 
     # Layer 6 — LLM extraction
-    results = run_layer6(emit, doc_id, _safe_id, tagged_chunks, _completed_layers)
+    results = _timed(6, run_layer6, emit, doc_id, _safe_id, tagged_chunks, _completed_layers)
     if results is None: return
     if _check_stop(6): return
 
     # Layer 7 — post-extraction (entity normalization, dedup, validation)
-    l7 = run_layer7(emit, doc_id, _safe_id, results, tagged_chunks, output_format, _completed_layers)
+    l7 = _timed(7, run_layer7, emit, doc_id, _safe_id, results, tagged_chunks, output_format, _completed_layers)
     if l7 is None: return
     processed, staging_db = l7
     if _check_stop(7): return
 
     # Layer 8 — publish to KG + verification
-    run_layer8(emit, doc_id, _safe_id, processed, tagged_chunks, staging_db, output_format, title,
+    _timed(8, run_layer8, emit, doc_id, _safe_id, processed, tagged_chunks, staging_db, output_format, title,
                source_entity=source_entity)
+    total = sum(timings.values()) / 60
+    summary = " · ".join(f"L{k} {v / 60:.1f}m" for k, v in timings.items() if v >= 1)
+    emit({"layer": 8, "status": "log", "message": f"Run time {total:.1f} min — {summary}", "data": {"kind": "timing"}})
+    sys.stderr.write(f"[timing] Run time {total:.1f} min — {summary}\n")
