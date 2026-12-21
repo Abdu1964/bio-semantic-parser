@@ -420,10 +420,26 @@ async function _regenerateUnifiedPLN(btn) {
         </div>
       </div>
 
+      <!-- Batch: many papers at once, run unattended (hidden until "Batch" is clicked) -->
+      <div id="batch-row" style="display:none;margin-top:12px">
+        <textarea id="batch-input" rows="4" placeholder="One paper per line (or comma-separated): PMC IDs, PubMed IDs, DOIs, URLs"
+          style="width:100%;box-sizing:border-box;padding:8px 10px;border-radius:6px;border:1px solid var(--border);background:var(--bg2);color:var(--text);font-size:13px;resize:vertical"></textarea>
+        <div style="display:flex;align-items:center;gap:8px;margin-top:8px">
+          <div class="upload-link" style="flex:1" onclick="document.getElementById('batch-files').click()">
+            <span id="batch-files-name">Add files (optional): choose one or more</span>
+          </div>
+          <input type="file" id="batch-files" multiple style="display:none" onchange="onBatchFiles(this)"
+            accept=".pdf,.docx,.epub,.xml,.nxml,.json,.html,.htm,.md,.txt,.png,.jpg,.jpeg,.tif,.tiff,.gif,.bmp,.webp,.zip,.gz,.tgz,.tar,.bz2,.xz">
+          <button class="run-btn" id="batch-btn" onclick="startBatch()" style="width:auto;margin-top:0">Run batch</button>
+        </div>
+        <div id="batch-status" style="margin-top:10px"></div>
+      </div>
+
       <div class="input-divider"></div>
 
       <div class="input-bottom">
         <button class="sources-btn" id="pdf-toggle-link" onclick="togglePdfMode()">Upload or saved file</button>
+        <button class="sources-btn" id="batch-toggle" onclick="toggleBatchMode()">Batch</button>
         <div class="fmt-group">
           <button class="fmt-chip" onclick="setFmt('neo4j',this)">Neo4j</button>
           <button class="fmt-chip" onclick="setFmt('metta',this)">MeTTa</button>
@@ -909,6 +925,7 @@ async function _regenerateUnifiedPLN(btn) {
 <script src="/static/js/main/15-bio-picker.js?v=3"></script>
 <script src="/static/js/main/16-run-timer.js?v=2"></script>
 <script src="/static/js/main/17-pln-side.js?v=8"></script>
+<script src="/static/js/main/18-batch.js?v=1"></script>
 <script src="/static/js/ui2/00-core.js?v=1"></script>
 <script src="/static/js/ui2/01-motion.js?v=1"></script>
 <script src="/static/js/ui2/02-lightbox.js?v=1"></script>

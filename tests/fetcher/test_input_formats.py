@@ -78,4 +78,5 @@ def test_upload_ids_with_brackets(tmp_path, monkeypatch):
     (tmp_path / "data" / "uploads").mkdir(parents=True)
     (tmp_path / "data" / "uploads" / "paper[1].pdf").write_bytes(b"%PDF-1.4")
     src, doc_id, path = pipeline_utils._resolve_input("text", "paper[1]", "", [{"name": "pmc"}], None)
-    assert doc_id == "paper[1]" and path.endswith("paper[1].pdf")
+    assert doc_id.startswith("paper[1]-") and path.endswith("paper[1].pdf")
+    assert pipeline_utils._resolve_input("text", doc_id, "", [{"name": "pmc"}], None)[1] == doc_id
