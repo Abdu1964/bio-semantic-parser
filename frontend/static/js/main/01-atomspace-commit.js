@@ -82,37 +82,10 @@ async function _pollCommitRebuild(jobId, attempt = 0) {
   setTimeout(() => _pollCommitRebuild(jobId, attempt + 1), delay);
 }
 
-// PLN commit — triggers Layer 9 PLN reasoning and writes to unified_metta/pln/
+// Commit to Unified PLN: the paper joins the all-papers atomspace, shown in the PLN Reasoning tab
 async function commitPLN() {
-  const btn = document.getElementById('pln-commit-btn');
-  btn.disabled = true; btn.textContent = '🔮 Running PLN…';
-  const res = document.getElementById('pln-commit-result');
-  res.style.display = 'block';
-  res.innerHTML = '<span style="color:var(--text3)">Running PLN reasoning (revision · inference · contradictions)…</span>';
-  try {
-    const resp = await fetch('/api/run_pln', { method:'POST' });
-    const d    = await resp.json();
-    if (d.ok) {
-      res.innerHTML = `<div style="color:var(--pln);font-size:13px;font-weight:600">
-        🔮 PLN committed — ${d.revised||0} revised · ${d.inferred||0} inferred · ${d.contradictions||0} contradictions
-      </div>
-      <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
-        ${d.pln_html ? `<button class="fmt-chip" style="border-color:var(--pln2);color:var(--pln)" onclick="openViewer('${fileUrl(d.pln_html)}','Unified PLN AtomSpace')">🔮 Unified PLN ↗</button>` : ''}
-      </div>`;
-      btn.textContent = '🔮 PLN Committed';
-      AppState.savePLN(d);              // persist PLN result
-    } else {
-      res.innerHTML = `<div style="color:var(--red);font-size:12px">PLN error: ${d.error||d.trace||'Server returned ok=false — restart the frontend server'}</div>`;
-      btn.disabled = false; btn.textContent = '🔮 Commit to Unified PLN';
-    }
-  } catch(e) {
-    res.innerHTML = `<div style="color:var(--red);font-size:12px">
-      Network error — likely the /api/run_pln endpoint is not registered.<br>
-      Restart the server: <code>python3 -m uvicorn frontend.app:app --reload</code><br>
-      Error: ${e.message}
-    </div>`;
-    btn.disabled = false; btn.textContent = '🔮 Commit to Unified PLN';
-  }
+  switchTab('pln');
+  await updateUnifiedPLN(false);
 }
 
 function commitPLNInference() {

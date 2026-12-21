@@ -28,7 +28,7 @@ class BackwardChainer:
                     f"(STV {answer['strength']:.3f} {answer['confidence']:.3f}))",
             'via': 'backward', 'question': question, 'rule': rule,
             'premises': [forward.premise_label(p) for p in premises],
-            'premise_proofs': premises, 'proof': answer['proof']}
+            'premise_proofs': premises, 'proof': answer['proof'], 'steps': forward.explain(answer['proof'], (answer['strength'], answer['confidence']))}
 
     def query(self, pln_query: str, timeout: int | None = None) -> list[str]:
         """Backward-chain a query '(: $prf (Predicate subj $target) $tv)'; PeTTaChainer applies the rules."""

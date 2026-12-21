@@ -164,27 +164,7 @@ async function _commitExistingOutputs(runDir, docId) {
 }
 
 async function _commitExistingPLN() {
-  const res = document.getElementById('existing-action-result');
-  if (res) { res.style.display = 'block'; res.innerHTML = '<span style="color:var(--text3)">🔮 Running PLN reasoning…</span>'; }
-  try {
-    const resp = await fetch('/api/run_pln', { method: 'POST' });
-    const d    = await resp.json();
-    if (d.ok) {
-      if (res) res.innerHTML = `<div style="color:var(--pln);font-size:13px;font-weight:600">
-        🔮 PLN committed — ${d.revised||0} revised · ${d.inferred||0} inferred · ${d.contradictions||0} contradictions
-        ${d.pln_html ? `<span style="margin-left:10px"><button class="fmt-chip" style="border-color:var(--pln2);color:var(--pln)"
-          data-open="${d.pln_html}">🔮 Open PLN graph ↗</button></span>` : ''}
-      </div>`;
-      // Wire the open button
-      res && res.querySelectorAll('[data-open]').forEach(btn => {
-        btn.addEventListener('click', () => openViewer('/api/file?path=' + encodeURIComponent(btn.dataset.open), 'Unified PLN AtomSpace'));
-      });
-    } else {
-      if (res) res.innerHTML = `<div style="color:var(--red);font-size:12px">PLN error: ${d.error||d.trace||'Unknown'}</div>`;
-    }
-  } catch(e) {
-    if (res) res.innerHTML = `<div style="color:var(--red);font-size:12px">Network error: ${e.message}</div>`;
-  }
+  await commitPLN();             // same as after a run: the paper joins the all-papers PLN
 }
 
 async function _runPLNInference(runDir, stagingDb, docId, btn) {

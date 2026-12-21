@@ -15,7 +15,7 @@ def run(
 ) -> dict | None:
     """The paper's PLN: facts, inferred triples and the page in the KG viewer; None when off or empty."""
     from pln import PLNModule
-    from pln.integration.api_routes import _pln_lock, _write_pln_page   # one PLN job at a time
+    from pln.integration.api_routes import _pln_lock                    # one PLN job at a time
 
     run_dir = Path(out_dir) if out_dir else None
     if run_dir is None:
@@ -26,10 +26,7 @@ def run(
             return None
         if not pln.load_paper(run_dir=run_dir, staging_db=[str(db_path)] if db_path else None):
             return None
-        html = run_dir / "pln" / "pln_graph.html"
-        html.parent.mkdir(parents=True, exist_ok=True)
-        pln.run_inference()                              # derive first: the page reads the derivations
-        _write_pln_page(pln, [run_dir], html)            # same viewer, filters and audit drawer as all papers
+        html = pln.generate_visualization(run_dir)       # the PLN page every view uses: run_dir/pln_graph.html
         inferred = pln.inferred()
         pln.save_inferred(run_dir)
         return {

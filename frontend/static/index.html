@@ -78,7 +78,20 @@ function switchTab(tab) {
   }
   if (tab === 'unified') loadUnifiedKG();
   if (tab === 'pln') loadUnifiedPLNTab();
+  _fitTabHeight();
 }
+
+// A graph tab fills exactly what the header and tab bar leave, so the page never scrolls them away
+// (a click in the graph focuses it, and a taller page would scroll to it)
+function _fitTabHeight() {
+  ['page-unified', 'page-pln'].forEach(id => {
+    const p = document.getElementById(id);
+    if (!p || p.style.display === 'none') return;
+    window.scrollTo(0, 0);
+    p.style.height = Math.max(400, window.innerHeight - p.getBoundingClientRect().top) + 'px';
+  });
+}
+window.addEventListener('resize', _fitTabHeight);
 
 // Hide PLN option in unified dropdown when PLN is disabled
 fetch('/api/config').then(r=>r.json()).then(cfg=>{

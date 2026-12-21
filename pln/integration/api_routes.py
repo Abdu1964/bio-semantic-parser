@@ -1,4 +1,5 @@
-"""PLN API: /api/pln-run, /api/pln-query, /api/pln-facts, /api/pln-inferred, /api/run_pln (legacy)."""
+"""PLN API: one paper (/api/pln-run, /api/pln-query, /api/pln-facts, /api/pln-inferred, /api/pln-papers) and all
+papers (/api/pln-unified-*). Registered only when ENABLE_PLN=true (api/app.py)."""
 import functools
 import json
 import os
@@ -150,71 +151,7 @@ def _get_unified_pln(force_reload: bool = False):
     return _unified_pln_module
 
 
-def _write_pln_page(pln, run_dirs: list[Path], out: Path) -> None:
-    """The all-papers page in the Unified KG viewer: each paper's facts, plus the triples PLN inferred
-    (purple dashed), each shown with a paper that names its subject (else its object)."""
-    from tools.visualize_graph import build_graph_data, render_html
-    from pln.chaining.forward_chainer import _parse_result, _proof_parts
-    from pln.bridge.metta_adapter import _id_key
-    nodes, edges = build_graph_data([d / "neo4j" for d in run_dirs])
-    by_key = {_id_key(n): n for n in nodes}
-    paper_of: dict = {}
-    for e in edges:
-        for side in ("source_id", "target_id"):
-            paper_of.setdefault(e[side], e["_paper"])
-    seen = {(e["source_id"], e["relation"], e["target_id"]) for e in edges}
-    derivations = pln._forward.derivations()
-    backward = {tuple((_parse_result(v["atom"]) or [None] * 4)[1:4]): v for v in pln.backward_found().values()}
-    meaning = {r["name"]: r.get("meaning", "") for r in pln._forward.rule_info()}
-    name_of = lambda key: nodes.get(by_key.get(key, ""), {}).get("name") or key
-    papers_of = lambda fact: sorted({_TS_PREFIX_RE.sub('', p) for p in pln.fact_papers(fact)})
 
-    inferred = pln.inferred()
-    by_proof = {}                                   # a derived premise's proof → its own statement and STV
-    for atom in inferred:
-        r = _parse_result(atom)
-        if r and (derivations.get(r[0]) or {}).get("proof"):
-            by_proof[derivations[r[0]]["proof"]] = (f"{r[2]} —[{r[1]}]→ {r[3]}", f"(stv {float(r[4]):.2f} {float(r[5]):.2f})")
-
-    def premise(fact: str, label: str = "", stv: str = "") -> dict:
-        """One premise for the audit table: the statement with entity names, its STV and the papers stating it;
-        a premise PLN inferred in an earlier step is shown as that inferred statement."""
-        derived = fact in by_proof and (not label or label == "derived relation")
-        if derived:
-            label, stv = by_proof[fact]
-        m = re.match(r"(\S+) —\[(\w+)\]→ (\S+)", label or "")
-        text = f"{name_of(m.group(1))} —[{m.group(2)}]→ {name_of(m.group(3))}" if m else (label or fact)
-        ends = {"from": by_key.get(m.group(1), ""), "to": by_key.get(m.group(3), ""),
-                "rel": re.sub(r'(?<!^)(?=[A-Z])', '_', m.group(2)).lower()} if m else {}
-        return {"text": text + (" (inferred)" if derived else ""), "stv": stv, "papers": papers_of(fact), **ends}
-    for atom in inferred:
-        r = _parse_result(atom)
-        if not r:
-            continue
-        proof, pred, a, b, strength = r[0], r[1], r[2], r[3], r[4]
-        sid, tid = by_key.get(a), by_key.get(b)
-        rel = re.sub(r'(?<!^)(?=[A-Z])', '_', pred).lower()
-        if not sid or not tid or (sid, rel, tid) in seen:
-            continue
-        seen.add((sid, rel, tid))
-        d, bw = derivations.get(proof) or {}, backward.get((pred, a, b))
-        rule = d.get("rule") or (bw or {}).get("rule", "")
-        names = (_proof_parts(d.get("proof", "")) or ("", []))[1] if d else \
-            ((bw or {}).get("premise_proofs") or (_proof_parts((bw or {}).get("proof", "")) or ("", []))[1])
-        prem = ([premise(n, d.get(f"premise{i + 1}", ""), d.get(f"premise{i + 1}_stv", "")) for i, n in enumerate(names[:2])]
-                if d else [premise(n, pln._forward.premise_label(n)) for n in names])
-        trace = {"rule": rule, "meaning": meaning.get(rule, ""),
-                 "rule_stv": f"(stv {d['rule_s']:.2f} {d['rule_c']:.2f})" if d else "",
-                 "derived_stv": f"(stv {float(r[4]):.2f} {float(r[5]):.2f})", "premises": prem,
-                 "question": (bw or {}).get("question", "")}
-        paper = paper_of.get(sid) or paper_of.get(tid, "")
-        edges.append({"id": f"pln-{len(edges)}", "source_id": sid, "target_id": tid, "relation": rel,
-                      "source_name": nodes[sid].get("name", ""), "target_name": nodes[tid].get("name", ""),
-                      "confidence": float(strength or 0), "negated": False, "inferred": True,
-                      "inferred_via": "both" if bw and d else "backward" if bw else "forward", "trace": trace,
-                      "source_paper": paper, "_paper": paper,
-                      "reasoning": f"Inferred by PLN{' with rule ' + rule if rule else ''}; no paper states it."})
-    render_html(nodes, edges, out, title="PLN Reasoning · PeTTaChainer", fast_physics=True)
 
 
 def _keep_found(pln, path: Path, state) -> None:
@@ -376,14 +313,14 @@ def pln_inferred(
 @router.get("/api/pln-papers")
 @_serial
 def pln_papers():
-    """List all papers that have a PLN graph HTML file."""
+    """Runs that have a PLN page, newest first (run folders start with their date and time)."""
     kg_root = Path("data/kg_output")
     papers = []
     if kg_root.exists():
-        for run_dir in sorted(kg_root.iterdir()):
+        for run_dir in sorted(kg_root.iterdir(), reverse=True):
             if run_dir.name.startswith("unified_"):
                 continue
-            html = run_dir / "pln_graph.html"
+            html = run_dir / "pln_graph.html"                      # the paper's PLN page
             if html.exists():
                 papers.append({
                     "id": run_dir.name,
@@ -442,7 +379,7 @@ def pln_unified_run(reload: bool = False):
         _UNIFIED_PLN_DIR.mkdir(parents=True, exist_ok=True)
 
         pln_html = _UNIFIED_PLN_DIR / "pln_atomspace.html"
-        _write_pln_page(pln, _latest_run_dirs(kg_root), pln_html)
+        pln.generate_visualization(_UNIFIED_PLN_DIR, paper_id='All papers', out_path=pln_html)   # the PLN page
 
         inferred  = len(pln.inferred())
         metta     = _UNIFIED_PLN_DIR / "pln_atomspace.metta"
@@ -524,41 +461,3 @@ def pln_unified_query(req: PLNQueryRequest):
     except Exception as exc:
         import traceback
         return {"ok": False, "error": str(exc), "trace": traceback.format_exc()[:500]}
-
-
-@router.post("/api/run_pln")
-@_serial
-def run_pln_endpoint():
-    """Legacy — Layer 9 STV + contradiction analysis via layer9_pln."""
-    try:
-        os.environ.setdefault("TRIPLE_STORE_PATH", "data/triple_store.db")
-
-        from pln.legacy.layer9_pln import run_pln, write_pln_updates
-        from tools.visualize_pln import generate_pln_html
-
-        kg_root  = Path("data/kg_output")
-        pln_out  = kg_root / "unified_metta"
-
-        ver_json      = pln_out / "verification_report.json"
-        verifications = []
-        if ver_json.exists():
-            import json as _j
-            try: verifications = _j.loads(ver_json.read_text())
-            except Exception: pass
-
-        result = run_pln(fmt="neo4j", verifications=verifications, verbose=False)
-        write_pln_updates(result, pln_out / "pln_updates.metta")
-
-        pln_html = pln_out / "pln_graph.html"
-        generate_pln_html(result, pln_html)
-
-        return {
-            "ok":             True,
-            "revised":        result.get("revised", 0),
-            "inferred":       len(result.get("derived", [])),
-            "contradictions": len(result.get("contradictions", [])),
-            "pln_html":       str(pln_html) if pln_html.exists() else "",
-        }
-    except Exception as exc:
-        import traceback
-        return {"ok": False, "error": str(exc), "trace": traceback.format_exc()[:400]}

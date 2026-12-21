@@ -1,7 +1,21 @@
-"""Inference rules from the schema: a relation implies its parent relations, a symmetric relation holds both ways,
-a transitive one chains, and a property chain joins two relations into a third. Parents and symmetry are Biolink's,
-transitivity and property chains the Relation Ontology's, read from src/schema/biolink_generated.py; a schema update
-changes the rules, and nothing is listed here."""
+"""Stage 3a of PLN: rules true by the schema's definition, as MeTTa rules PeTTaChainer runs, each (STV 1.0 1.0).
+
+Read from src/schema/biolink_generated.py, so a schema update changes the rules; nothing is listed here.
+
+    Parent (Biolink)       (PartOf $a $b)                          → (Overlaps $a $b)
+    Symmetric (Biolink)    (Overlaps $a $b)                        → (Overlaps $b $a)
+    Transitive (RO)        (PartOf $a $b) ∧ (PartOf $b $c)         → (PartOf $a $c)
+    Property chain (RO)    (Catalyzes $a $b) ∧ (PartOf $b $c)      → (ActivelyInvolvedIn $a $c)
+
+Flow of schema_rules(present)
+    1. Read the schema     parents, symmetric, transitive, chains
+    2. Relations in use    present = relations the facts state (from refresh_rules in pln/__init__.py), grown by
+                           what rules conclude from them (BindsTo → InteractsWith) until nothing new is added
+    3. Build the rules     one per parent, symmetric, transitive and chain relation in present; others never fire
+    4. Truth value         every rule (STV 1.0 1.0): a conclusion is as certain as the facts it starts from
+    → [{'name', 'text' (MeTTa), 'meaning' (shown in the UI), 'stv'}] → refresh_rules adds the learned rules
+      (mined_rules.py) and hands both to the forward chainer
+"""
 #This module is responsible for generating inference rules dynamically 
 # from the BioLink schema and converting them into MeTTa rules that 
 # the PLN reasoning engine can execute.
@@ -10,13 +24,17 @@ from pln.bridge.metta_adapter import _pascal
 DEFINITIONAL = "(STV 1.0 1.0)"          # true by the schema's definition whenever the premises hold
 
 
+# present: the origional realtions comes from the triple
 def schema_rules(present: set[str]) -> list[dict]:
     """Rules whose premises use a relation the facts hold (others can never fire): name, MeTTa text, meaning."""
+   #1. Read the schema
     try:
         from src.schema import biolink_generated as schema
         RELATION_PARENTS, SYMMETRIC, TRANSITIVE = schema.RELATION_PARENTS, schema.SYMMETRIC, schema.TRANSITIVE
     except (ImportError, AttributeError):                 # a schema without relation semantics: no schema rules
         return []
+    
+    #2. Keep only the relations in use
     CHAINS = getattr(schema, "CHAINS", [])                # (P, Q, R): P(a,b) ∧ Q(b,c) → R(a,c), from RO
     present, grew = set(present), True               # relations other rules conclude count too: BindsTo facts
     while grew:                                      # give InteractsWith, so its symmetry rule is needed

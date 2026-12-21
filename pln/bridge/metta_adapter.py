@@ -10,7 +10,36 @@
                               (Upregulates ncbi_gene_23411 ncbi_gene_2309) (STV 0.900 0.500))
     5. Aside    kept for display and checks, not given to PeTTaChainer: Fact.polarity, .scope, .meta,
                 MeTTaAdapter.entities (names, types), labels() (names and synonyms for questions)
+f = {
+    'pred': 'upregulates',
+    'subj': '(gene NCBI_GENE_23411)',
+    'obj': '(gene NCBI_GENE_2309)',
+    'meta': {
+        'strength': '0.9',
+        'confidence': '0.8',
+        'negated': 'False'
+    }
+}
+there are two transformations
+1. MeTTa triple → Python Fact object (MeTTaAdapter).
+2. Python Fact object → PeTTaChainer atom string (Fact.atom)
 
+Original MeTTa triple
+        |
+        v
+MeTTaAdapter._fact()
+        |
+        v
+Python Fact object @property atom -fact.atom will create the pettaChainer-compatible atom string
+        |
+        v
+Fact.atom
+        |
+        v
+PeTTaChainer-compatible MeTTa atom string
+
+
+Remember: _fact() creates the structured object; atom formats that object into the final string.
 Entry point: MeTTaAdapter.read_run(run_dir, truth).
 """
 import hashlib
@@ -23,7 +52,8 @@ from pathlib import Path
 from pln.bridge.metta_reader import read_facts, read_names, term
 from pln.scope import discount
 
-_META = ('reasoning', 'source', 'section', 'paper_url')                       # shown in the audit panel
+_META = ('reasoning', 'source', 'section', 'paper_url',                      # shown in the audit panel
+         'evidence_source', 'evidence_kind')
 _NO_VALUE = ('', 'none', 'null', 'unknown', 'not stated')
 
 
@@ -34,9 +64,12 @@ def _pascal(name: str) -> str:
 
 def _id_key(cid: str) -> str:
     """One form of an entity ID, in MeTTa ('GO_0006955') or in the DB ('GO:0006955'): 'go_0006955'."""
+    #re.sub(pattern, replacement, original_string)
     return re.sub(r'[^a-z0-9]+', '_', (cid or '').lower()).strip('_')
 
 
+#create predicate_subject_object atom name
+#returns a unique atom name from predicate, subject and object, safe for MeTTa.
 def _make_atom_name(predicate: str, subj: str, obj: str) -> str:
     """Unique atom name from predicate + subject + object, safe for MeTTa."""
     parts = [re.sub(r'[^a-zA-Z0-9_]', '_', p).strip('_') for p in (predicate, subj, obj)]
@@ -59,6 +92,7 @@ class Fact:
     scope: dict             # species / tissue / condition → set of values
     meta: dict              # reasoning, source, section, paper_url, negated
 
+    # _facts.atom returns the PeTTaChainer-compatible MeTTa atom string for this fact.
     @property
     def atom(self) -> str:
         return (f"(: {self.name} ({_pascal(self.relation)} {self.subject} {self.object}) "
@@ -78,7 +112,7 @@ class MeTTaAdapter:
         """Every fact of a run's edge files. truth: (relation, subject, object, negated) → (s, c) from staging DBs."""
         names = {}                                                          # ID → this paper's name for it
         for path in self._files(run_dir, "nodes"):
-            for _, eid, label in read_names(path):
+            for _, eid, label in read_names(path): # taking entity id and label from the tuple returned by read_names
                 names.setdefault(eid, label)
         return [fact for path in self._files(run_dir, "edges") for fact in self.read_file(path, names, truth)]
 
@@ -92,6 +126,7 @@ class MeTTaAdapter:
 
     def _fact(self, f: dict, names: dict, truth: dict) -> Fact:
         m = f['meta']
+        #take the id out of entity
         (stype, sid), (otype, oid) = term(f['subj']), term(f['obj'])
         subject, obj = _id_key(sid), _id_key(oid)                                       # step 2
         self.entities.setdefault(subject, {'name': names.get(sid) or sid, 'type': stype})

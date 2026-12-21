@@ -5,6 +5,8 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 
+from pln.writer.proof_html import PROOF_JS
+
 
 # ── Atom regex ─────────────────────────────────────────────────────────────────
 _ATOM_RE = re.compile(
@@ -98,6 +100,29 @@ def _parse_atoms(atom_strings: list[str]) -> list[dict]:
 
 # ── Main visualizer ─────────────────────────────────────────────────────────────
 
+def channels_by_fact(run_dirs: list) -> dict:
+    """(Predicate, subject key, object key) → the 5 confidence channels of Layer 7's score, from each run's
+    Neo4j edge files (column confidence_channels)."""
+    import csv
+    from pln.bridge.metta_adapter import _id_key, _pascal
+    out: dict = {}
+    for run in run_dirs:
+        for f in sorted((Path(run) / "neo4j").rglob("edges_*.csv")):
+            try:
+                with open(f, newline="", encoding="utf-8") as fh:
+                    for row in csv.DictReader(fh, delimiter="|"):
+                        try:
+                            ch = json.loads(row.get("confidence_channels") or "{}")
+                        except ValueError:
+                            continue
+                        if ch:
+                            out[(_pascal(row.get("relation", "")), _id_key(row.get("source_id")),
+                                 _id_key(row.get("target_id")))] = ch
+            except OSError:
+                continue
+    return out
+
+
 def generate_pln_html(
     original_atoms: list[str],
     all_atoms: list[str],
@@ -118,7 +143,7 @@ def generate_pln_html(
                 id_to_label[eid_val] = lbl.title()
 
     def _display(entity_id: str) -> str:
-        lbl = id_to_label.get(entity_id, '')
+        lbl = (entities or {}).get(entity_id, {}).get('name') or id_to_label.get(entity_id, '')
         return lbl[:28] if lbl else entity_id[:24]
 
     original = _parse_atoms(original_atoms)
@@ -190,6 +215,8 @@ def generate_pln_html(
                 '_source': meta.get('source', ''),
                 '_section': meta.get('section', ''),
                 '_paper_url': meta.get('paper_url', ''),
+                '_truth_note': meta.get('_truth_note', ''),
+                '_channels': meta.get('_channels') or {},
                 '_chain': '', '_rule': '',
                 '_premise1': '', '_premise1_stv': '',
                 '_premise2': '', '_premise2_stv': '',
@@ -234,8 +261,18 @@ def generate_pln_html(
                 '_premise1_stv': proof.get('premise1_stv', ''),
                 '_premise2': proof.get('premise2', ''),
                 '_premise2_stv': proof.get('premise2_stv', ''),
+                '_steps': proof.get('steps', []),
             })
             eid += 1
+
+    # Edges between the same two nodes each get their own curve, so lines and labels do not overlap
+    pairs: dict = {}
+    for e in vis_edges:
+        pairs.setdefault(frozenset((e['from'], e['to'])), []).append(e)
+    for group in pairs.values():
+        for i, e in enumerate(group[1:], 1):
+            side = 'curvedCW' if i % 2 else 'curvedCCW'
+            e['smooth'] = {'enabled': True, 'type': side, 'roundness': 0.18 + 0.14 * ((i - 1) // 2)}
 
     vis_nodes = list(nodes_map.values())
     nodes_json = json.dumps(vis_nodes)
@@ -243,10 +280,10 @@ def generate_pln_html(
     ts = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
 
     # Paper dropdown options
-    _paper_ids = sorted({
+    _paper_ids = sorted({                                   # run folders start with their date: newest first
         e.get('_paper', '') for e in vis_edges
         if e.get('_paper', '') and e.get('_edge_type') == 'extracted'
-    })
+    }, reverse=True)
     def _paper_label(pid: str) -> str:
         return re.sub(r'^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}_', '', pid) or pid
     paper_opts = ''.join(
@@ -363,7 +400,7 @@ def generate_pln_html(
           onclick="showInferredOnly(this, 'backward')">🧭 {n_backward} backward-inferred</button>
   <button class="header-btn" id="inferred-toggle" onclick="toggleInferred(this)">⛓ Hide inferred</button>
   <input id="search-box" type="text" placeholder="Search nodes…" oninput="searchNodes(this.value)">
-  <span id="stats">{len(vis_nodes)} nodes · {len(vis_edges)} edges · {ts}</span>
+  <span id="stats" data-ts="{ts}">{len(vis_nodes)} nodes · {len(vis_edges)} edges · {ts}</span>
 </div>
 
 <div id="main">
@@ -435,6 +472,37 @@ var inferredVisible = true;
 var _focusedNode = null;
 var _inferredOnlyMode = false;
 
+// ── The selected paper: what the graph, the counts and the inferred lists show ──
+var _curPaper = '';
+function _inScope(e) {{                  // a stated fact of the paper, or an inferred triple whose proof starts from one
+  if (!_curPaper) return true;
+  if (e._edge_type === 'extracted') return e._paper === _curPaper;
+  var prem = _premiseEdges(e);
+  if (prem.length) return prem.some(function(x) {{ return x._paper === _curPaper; }});
+  var ends = new Set();                  // no recorded premises: both ends among the paper's entities
+  EDGES_DATA.forEach(function(x) {{ if (x._edge_type === 'extracted' && x._paper === _curPaper) {{ ends.add(x.from); ends.add(x.to); }} }});
+  return ends.has(e.from) && ends.has(e.to);
+}}
+function _updateCounts() {{
+  var n = function(f) {{ return EDGES_DATA.filter(function(e) {{ return f(e) && _inScope(e); }}).length; }};
+  document.getElementById('facts-badge').textContent = '✓ ' + n(function(e) {{ return e._edge_type === 'extracted'; }}) + ' facts';
+  document.getElementById('inferred-badge').textContent = '🔮 ' + n(function(e) {{ return e._edge_type === 'inferred' && e._via === 'forward'; }}) + ' forward-inferred';
+  document.getElementById('backward-badge').textContent = '🧭 ' + n(function(e) {{ return e._edge_type === 'inferred' && e._via === 'backward'; }}) + ' backward-inferred';
+  var st = document.getElementById('stats'), ends = new Set(), m = 0;
+  EDGES_DATA.forEach(function(e) {{ if (_inScope(e)) {{ m++; ends.add(e.from); ends.add(e.to); }} }});
+  st.textContent = ends.size + ' nodes · ' + m + ' edges' + (_curPaper ? ' in this paper' : '') + ' · ' + st.dataset.ts;
+}}
+function _scopeVisibility() {{            // the selected paper's edges, inferred ones only while shown
+  var ids = new Set();
+  edgesDS.update(EDGES_DATA.map(function(e) {{
+    var show = _inScope(e) && (e._edge_type !== 'inferred' || inferredVisible);
+    if (show) {{ ids.add(e.from); ids.add(e.to); }}
+    return {{id: e.id, hidden: !show}};
+  }}));
+  nodesDS.update(NODES_DATA.map(function(n) {{ return {{id: n.id, hidden: !ids.has(n.id)}}; }}));
+  return ids;
+}}
+
 // ── Inferred-only view ───────────────────────────────────────────────────────
 function showInferredOnly(btn, via) {{
   var again = _inferredOnlyMode === via;
@@ -443,21 +511,20 @@ function showInferredOnly(btn, via) {{
   document.querySelectorAll('[data-via]').forEach(b => {{ b.style.background = ''; }});
 
   if (!_inferredOnlyMode) {{
-    // Restore full graph
-    nodesDS.update(NODES_DATA.map(n => ({{id: n.id, hidden: false}})));
-    edgesDS.update(EDGES_DATA.map(e => ({{id: e.id, hidden: e._edge_type === 'inferred' && !inferredVisible}})));
+    _scopeVisibility();                  // back to the selected paper's graph
     hidePanel();
     return;
   }}
 
   // Isolate the subgraph inferred in this direction
-  var inferredEdges = EDGES_DATA.filter(e => e._edge_type === 'inferred' && e._via === via);
+  var inferredEdges = EDGES_DATA.filter(e => e._edge_type === 'inferred' && e._via === via && _inScope(e));
   var fwd = via === 'forward', col = fwd ? '#c084fc' : '#22d3ee';
   var inferredNodeIds = new Set();
   inferredEdges.forEach(e => {{ inferredNodeIds.add(e.from); inferredNodeIds.add(e.to); }});
 
   nodesDS.update(NODES_DATA.map(n => ({{id: n.id, hidden: !inferredNodeIds.has(n.id)}})));
-  edgesDS.update(EDGES_DATA.map(e => ({{id: e.id, hidden: !(e._edge_type === 'inferred' && e._via === via)}})));
+  var shownIds = new Set(inferredEdges.map(e => e.id));
+  edgesDS.update(EDGES_DATA.map(e => ({{id: e.id, hidden: !shownIds.has(e.id)}})));
   if (inferredNodeIds.size > 0) {{
     network.fit({{nodes: [...inferredNodeIds], animation: {{duration: 500, easingFunction: 'easeInOutQuad'}}}});
   }}
@@ -480,7 +547,7 @@ function showInferredOnly(btn, via) {{
 
   inferredEdges.forEach(e => {{
     var rel = (e._relation || '').replace(/_/g, ' ');
-    var m   = (e._stv || '').match(/([0-9.]+)[,\s]+([0-9.]+)/);
+    var m   = (e._stv || '').match(/([0-9.]+)[,\\s]+([0-9.]+)/);
     var stv = m ? 'stv(' + parseFloat(m[1]).toFixed(2) + ', ' + parseFloat(m[2]).toFixed(2) + ')' : '';
     html += `<div class="relation-row" data-edge-id="${{e.id}}"
                style="border-left:2px solid #c084fc;padding:6px 10px;margin-bottom:6px;cursor:pointer">
@@ -503,33 +570,15 @@ function showInferredOnly(btn, via) {{
 // ── Paper filter ─────────────────────────────────────────────────────────────
 function filterByPaper(paperId) {{
   _focusedNode = null;
-  if (!paperId) {{
-    nodesDS.update(NODES_DATA.map(n => ({{id: n.id, hidden: false}})));
-    edgesDS.update(EDGES_DATA.map(e => ({{id: e.id, hidden: e._edge_type === 'inferred' && !inferredVisible}})));
+  _curPaper = paperId || '';
+  _updateCounts();
+  if (_inferredOnlyMode) {{               // an open inferred list follows the paper
+    var via = _inferredOnlyMode; _inferredOnlyMode = false;
+    showInferredOnly(document.querySelector('[data-via=' + via + ']'), via);
     return;
   }}
-  var paperNodeIds = new Set();
-  EDGES_DATA.forEach(e => {{
-    if (e._paper === paperId && e._edge_type === 'extracted') {{
-      paperNodeIds.add(e.from); paperNodeIds.add(e.to);
-    }}
-  }});
-  var visibleNodeIds = new Set();
-  var edgeUpdates = EDGES_DATA.map(e => {{
-    var show = false;
-    if (e._edge_type === 'extracted') {{
-      show = (e._paper === paperId);
-    }} else if (e._edge_type === 'inferred' && inferredVisible) {{
-      show = paperNodeIds.has(e.from) && paperNodeIds.has(e.to);
-    }}
-    if (show) {{ visibleNodeIds.add(e.from); visibleNodeIds.add(e.to); }}
-    return {{id: e.id, hidden: !show}};
-  }});
-  edgesDS.update(edgeUpdates);
-  nodesDS.update(NODES_DATA.map(n => ({{id: n.id, hidden: !visibleNodeIds.has(n.id)}})));
-  if (visibleNodeIds.size > 0) {{
-    network.fit({{nodes: [...visibleNodeIds], animation: {{duration: 500, easingFunction: 'easeInOutQuad'}}}});
-  }}
+  var ids = _scopeVisibility();
+  if (ids.size > 0) network.fit({{nodes: paperId ? [...ids] : undefined, animation: {{duration: 500, easingFunction: 'easeInOutQuad'}}}});
 }}
 
 // ── Inferred toggle ──────────────────────────────────────────────────────────
@@ -537,7 +586,7 @@ function toggleInferred(btn) {{
   inferredVisible = !inferredVisible;
   btn.textContent = inferredVisible ? '⛓ Hide inferred' : '⛓ Show inferred';
   btn.style.opacity = inferredVisible ? '1' : '0.5';
-  edgesDS.update(EDGES_DATA.map(e => ({{id: e.id, hidden: e._edge_type === 'inferred' && !inferredVisible}})));
+  _scopeVisibility();
 }}
 
 // vis.js DataSets
@@ -547,12 +596,16 @@ const edgesDS = new vis.DataSet(EDGES_DATA);
 var network;
 
 // ── STV detail builder (for edge panel) ─────────────────────────────────────
+{PROOF_JS}
+
 function buildStvDetail(e) {{
   var s = e._strength || 0;
   var c = e._conf_val || 0;
   var N = Math.round(c / (1 - c + 1e-6));
   var barColor = c >= 0.75 ? '#238636' : c >= 0.55 ? '#d29922' : '#8b949e';
   var isInf = e._edge_type === 'inferred';
+  var steps = e._steps || [];
+  if (isInf && steps.length) return plnProofHtml(steps, s, c, e._via, e._question);
 
   var provenanceHtml = '';
   if (isInf) {{
@@ -580,7 +633,7 @@ function buildStvDetail(e) {{
       '<div style="color:#3fb950;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;margin-bottom:8px">LLM Extraction Origin</div>' +
       (e._source
         ? '<div style="margin-bottom:6px"><span style="color:#484f58;font-size:10px">Paper: </span>' +
-            (/^https?:\/\//.test(e._paper_url || '')
+            (/^https?:\\/\\//.test(e._paper_url || '')
               ? '<a href="' + esc(e._paper_url) + '" target="_blank" style="color:#58a6ff;font-size:11px;text-decoration:none">' + esc(e._source) + ' ↗</a>'
               : '<span style="color:#79c0ff;font-size:11px">' + esc(e._source) + '</span>') +
           '</div>'
@@ -603,7 +656,9 @@ function buildStvDetail(e) {{
     '</div></div>';
 
   var confCalc = isInf
-    ? '<div style="color:#c9d1d9;font-size:11px;line-height:1.6">Propagated via PeTTaChainer. confidence = min(premise confidences) — never exceeds its weakest evidence source.</div>'
+    ? '<div style="color:#c9d1d9;font-size:11px;line-height:1.6">Propagated via PeTTaChainer from the evidence of the premises and of the rule.</div>'
+    : e._truth_note
+    ? '<div style="color:#c9d1d9;font-size:11px;line-height:1.6">' + esc(e._truth_note) + '</div>'
     : '<div style="background:#0d1117;border-radius:6px;padding:8px 10px;margin:6px 0;font-size:11px">' +
         '<div style="color:#8b949e;margin-bottom:4px;font-size:10px">PLN Truth_w2c formula:</div>' +
         '<div style="color:#e6edf3;font-family:monospace">c = N / (N + 1)</div>' +
@@ -623,12 +678,31 @@ function buildStvDetail(e) {{
       '<span>0</span><span>0.5 (1)</span><span>0.67 (2)</span><span>0.75 (3)</span><span>1.0</span>' +
     '</div></div>';
 
-  return provenanceHtml + strengthHtml + confHtml;
+  return provenanceHtml + strengthHtml + confHtml + (isInf ? '' : plnChannelsHtml(e._channels, e._strength));
 }}
 
 // ── Network init ─────────────────────────────────────────────────────────────
+// Hooks the PLN Reasoning tab's "Ask PLN beside the graph" calls in this page (frontend/static/js/main/17-pln-side.js)
+function _pKey(x) {{ return String(x || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, ''); }}
+function _premiseEdges(e) {{              // the stated facts an inferred edge's proof starts from
+  var ids = [];
+  (e._steps || []).forEach(function(st) {{ st.premises.forEach(function(p) {{ if (p.stated && p.ids) ids.push(p.ids); }}); }});
+  return EDGES_DATA.filter(function(x) {{
+    return x._edge_type === 'extracted' && ids.some(function(p) {{ return _pKey(x.from) === p[0] && _pKey(x.to) === p[1]; }});
+  }});
+}}
+function _fitAbove(ids, animate) {{
+  network.fit({{nodes: ids, animation: animate ? {{duration: 450, easingFunction: 'easeInOutQuad'}} : false}});
+}}
+function showReasoned() {{                // back to the whole graph
+  nodesDS.update(NODES_DATA.map(function(n) {{ return {{id: n.id, hidden: false}}; }}));
+  edgesDS.update(EDGES_DATA.map(function(e) {{ return {{id: e.id, hidden: false}}; }}));
+  network.fit({{animation: false}});
+}}
+
 function initNetwork() {{
   var container = document.getElementById('network');
+  container.style.visibility = 'visible';             // the PLN tab's side panel waits for this before marking answers
   network = new vis.Network(container, {{nodes: nodesDS, edges: edgesDS}}, {{
     physics: {{
       barnesHut: {{
@@ -856,7 +930,7 @@ function initNetwork() {{
               </div>
             </div>
           </div>
-          <div class="conf-detail" style="display:none">
+          <div class="conf-detail" style="display:${{isInf ? 'block' : 'none'}}">
             ${{sDetailHtml}}
           </div>
         </div>
@@ -877,10 +951,15 @@ function initNetwork() {{
         </div>`;
     }}
     if (isInf && e._chain) {{
+      var chain = (e._steps || []).length
+        ? (e._steps[0].premises.map(function(p) {{ return esc(p.triple.join(' ')); }}).join(' + ') +
+           e._steps.map(function(st) {{ return '<br>⟹ <span style="color:#a855f7">' + esc(st.rule) + '</span><br>' +
+                                               esc(st.result.join(' ')); }}).join(''))
+        : esc(e._chain);
       html += `
         <div class="field-group">
           <div class="field-label">Derivation chain</div>
-          <div class="field-value canonical" style="color:#c084fc">${{esc(e._chain)}}</div>
+          <div class="field-value canonical" style="color:#c084fc;line-height:1.6">${{chain}}</div>
           <div style="color:#484f58;font-size:10px;margin-top:4px">PeTTaChainer · rules from the schema and learned from the facts</div>
         </div>`;
     }}
