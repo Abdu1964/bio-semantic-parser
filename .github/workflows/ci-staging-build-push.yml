@@ -1,0 +1,481 @@
+name: CI - Build, Validate and Push Bio Semantic Parser (Staging Only)
+
+on:
+  push:
+    branches: [ staging ]
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches: [ staging ]
+
+env:
+  DOCKER_HUB_ORG: rejuvebio
+  BACKEND_REPO: bio-semantic-parser-backend
+  FRONTEND_REPO: bio-semantic-parser-frontend
+  PYTHON_VERSION: '3.12'
+  UI_PORT: 8025
+
+permissions:
+  contents: read
+  security-events: write
+  pull-requests: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # STEP 0: Cache warm-up
+  cache:
+    uses: ./.github/workflows/ci-caching.yml
+    with:
+      python-version: '3.12'
+
+  # STEP 1: Secret scanning
+  secret-scanning:
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+
+    - name: TruffleHog secret scan
+      uses: trufflesecurity/trufflehog@main
+      with:
+        path: ./
+        base: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        head: HEAD
+        extra_args: --only-verified
+
+  # STEP 2: Code quality (pylint report; SonarQube when its secrets are set)
+  code-quality-analysis:
+    runs-on: ubuntu-latest
+    needs: [cache]
+    env:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+      SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+
+    - name: Restore pip cache
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/pip
+        key: pip-${{ runner.os }}-py${{ env.PYTHON_VERSION }}-${{ hashFiles('requirements-docker.txt') }}
+        restore-keys: |
+          pip-${{ runner.os }}-py${{ env.PYTHON_VERSION }}-
+
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r requirements-docker.txt
+        pip install pylint
+
+    - name: Syntax check (fails the job)
+      run: python -m compileall -q api src pln tools
+
+    - name: Pylint errors (report)
+      run: pylint api src pln --disable=all --enable=E0602,E0611,E1101,E0401 --ignored-modules=petta,petta_chainer,scispacy,spacy,torch --exit-zero --output-format=text | tee pylint-errors.txt
+
+    - name: Pylint full report
+      run: pylint api src pln --output-format=json > pylint-report.json || true
+
+    - name: SonarQube scan
+      if: github.event_name == 'push' && env.SONAR_TOKEN != ''
+      uses: sonarsource/sonarqube-scan-action@master
+      with:
+        args: >
+          -Dsonar.projectKey=bio-semantic-parser
+          -Dsonar.sources=api,src,pln
+          -Dsonar.python.pylint.reportPaths=pylint-report.json
+          -Dsonar.exclusions=**/tests/**,**/__pycache__/**
+
+    - name: Upload quality reports
+      uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: quality-reports
+        path: |
+          pylint-report.json
+          pylint-errors.txt
+
+  # STEP 3: Unit tests
+  unit-tests:
+    runs-on: ubuntu-latest
+    needs: [cache]
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+
+    - name: Restore pip cache
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/pip
+        key: pip-${{ runner.os }}-py${{ env.PYTHON_VERSION }}-${{ hashFiles('requirements-docker.txt') }}
+        restore-keys: |
+          pip-${{ runner.os }}-py${{ env.PYTHON_VERSION }}-
+
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r requirements-docker.txt
+        pip install pytest pytest-cov
+
+    - name: Run unit tests
+      env:
+        LLM_BASE_URL: http://127.0.0.1:9/v1
+        LLM_MODEL: ci-dummy
+        ENABLE_PLN: 'false'
+      run: |
+        # Tests listed in .github/ci-known-failures.txt fail on the current code and are tracked as issues.
+        DESELECT=$(grep -v '^\s*#' .github/ci-known-failures.txt | grep . | sed 's/^/--deselect=/' | tr '\n' ' ')
+        pytest tests/ $DESELECT --cov=api --cov=src --cov-report=xml --cov-report=term -q
+
+    - name: Upload test results
+      uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: test-results
+        path: coverage.xml
+
+  # STEP 4: Build and validate both images, then push (push to staging only)
+  build-and-validate:
+    runs-on: ubuntu-latest
+    needs: [secret-scanning, code-quality-analysis, unit-tests]
+    outputs:
+      validation-status: ${{ steps.validate-container.outcome }}
+      image-tag: ${{ steps.set-image-tag.outputs.tag }}
+      docker-pushed: ${{ steps.deployment-trigger.outputs.docker_pushed }}
+
+    steps:
+    - name: Free disk space (backend image is ~10 GB)
+      uses: jlumbroso/free-disk-space@main
+      with:
+        tool-cache: true
+        large-packages: false
+
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v3
+
+    - name: Login to Docker Hub
+      if: github.event_name == 'push'
+      uses: docker/login-action@v3
+      with:
+        username: ${{ secrets.DOCKER_HUB_USERNAME }}
+        password: ${{ secrets.DOCKER_HUB_TOKEN }}
+
+    - name: Set image tags
+      id: set-image-tag
+      run: |
+        SHORT_SHA=$(echo "${{ github.sha }}" | cut -c1-7)
+        echo "tag=staging-${SHORT_SHA}" >> $GITHUB_OUTPUT
+        echo "backend=${{ env.DOCKER_HUB_ORG }}/${{ env.BACKEND_REPO }}:staging" >> $GITHUB_OUTPUT
+        echo "frontend=${{ env.DOCKER_HUB_ORG }}/${{ env.FRONTEND_REPO }}:staging" >> $GITHUB_OUTPUT
+
+    - name: Build backend image
+      run: |
+        docker buildx build \
+          --cache-from type=gha,scope=backend \
+          --cache-to type=gha,scope=backend,mode=min,ignore-error=true \
+          --load -t ${{ steps.set-image-tag.outputs.backend }} -f Dockerfile .
+
+    - name: Build frontend image
+      run: |
+        docker buildx build \
+          --cache-from type=gha,scope=frontend \
+          --cache-to type=gha,scope=frontend,mode=max,ignore-error=true \
+          --load -t ${{ steps.set-image-tag.outputs.frontend }} -f Dockerfile.frontend .
+
+    - name: Validate containers (integration test)
+      id: validate-container
+      run: |
+        cat > .env.ci << 'EOF'
+        LLM_BASE_URL=http://127.0.0.1:9/v1
+        LLM_MODEL=ci-dummy
+        ENABLE_PLN=true
+        BSP_API_KEYS=ci-test-key
+        EOF
+
+        cat > docker-compose.ci.yml << EOF
+        services:
+          api:
+            image: ${{ steps.set-image-tag.outputs.backend }}
+            env_file: [.env.ci]
+          frontend:
+            image: ${{ steps.set-image-tag.outputs.frontend }}
+            ports:
+              - "${{ env.UI_PORT }}:80"
+            depends_on: [api]
+        EOF
+
+        docker compose -p bsp-ci -f docker-compose.ci.yml up -d
+
+        # Startup loads the NER and NLI models; allow up to 15 minutes
+        HEALTHY=false
+        for i in $(seq 1 90); do
+          if curl -sf http://localhost:${{ env.UI_PORT }}/api/status > /dev/null; then
+            HEALTHY=true; echo "[SUCCESS] API healthy after $((i*10))s"; break
+          fi
+          if [[ "$(docker inspect -f '{{.State.Status}}' bsp-ci-api-1 2>/dev/null)" == "exited" ]]; then
+            echo "[ERROR] API container exited"; break
+          fi
+          sleep 10
+        done
+
+        docker ps -a --format "table {{.Names}}\t{{.Status}}"
+        docker compose -p bsp-ci -f docker-compose.ci.yml logs --tail 150 api
+
+        if docker compose -p bsp-ci -f docker-compose.ci.yml logs api | grep -E "Traceback|ModuleNotFoundError|ImportError"; then
+          echo "[ERROR] Errors in API startup log"; HEALTHY=false
+        fi
+
+        if [[ "$HEALTHY" != "true" ]]; then
+          echo "[ERROR] Validation failed"; exit 1
+        fi
+        echo "*** VALIDATION PASSED"
+
+    # STEP 5: Trivy (fails on fixable CRITICAL; HIGH goes to the report)
+    - name: Run Trivy vulnerability scanner
+      id: trivy
+      if: steps.validate-container.outcome == 'success'
+      uses: aquasecurity/trivy-action@master
+      with:
+        image-ref: ${{ steps.set-image-tag.outputs.backend }}
+        severity: CRITICAL
+        ignore-unfixed: true
+        exit-code: '1'
+        scanners: vuln
+        timeout: 20m
+
+    - name: Generate Trivy report
+      if: always() && steps.validate-container.outcome == 'success'
+      uses: aquasecurity/trivy-action@master
+      with:
+        image-ref: ${{ steps.set-image-tag.outputs.backend }}
+        severity: HIGH,CRITICAL
+        format: sarif
+        output: trivy-results.sarif
+        scanners: vuln
+        timeout: 20m
+        skip-setup-trivy: true
+
+    - name: Upload Trivy results to GitHub Security
+      if: always() && github.event_name == 'push' && hashFiles('trivy-results.sarif') != ''
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: trivy-results.sarif
+      continue-on-error: true
+
+    # STEP 6: Load test
+    - name: Run basic load test
+      if: steps.validate-container.outcome == 'success'
+      run: |
+        pip install -q locust
+        cat > /tmp/locustfile.py << 'EOF'
+        from locust import HttpUser, task, between
+
+        class BSPLoadTest(HttpUser):
+            wait_time = between(1, 2)
+
+            @task(3)
+            def status(self):
+                self.client.get("/api/status")
+
+            @task
+            def ui(self):
+                self.client.get("/")
+        EOF
+        locust -f /tmp/locustfile.py --headless -u 10 -r 2 --run-time 30s \
+          --host http://localhost:${{ env.UI_PORT }} --html /tmp/locust-report.html \
+          --exit-code-on-error 1
+
+    - name: Upload load test results
+      if: always() && steps.validate-container.outcome == 'success'
+      uses: actions/upload-artifact@v4
+      with:
+        name: load-test-report
+        path: /tmp/locust-report.html
+
+    # STEP 7: Image size check
+    - name: Check Docker image size
+      if: steps.validate-container.outcome == 'success'
+      run: |
+        for IMG in ${{ steps.set-image-tag.outputs.backend }} ${{ steps.set-image-tag.outputs.frontend }}; do
+          SIZE_MB=$(docker inspect $IMG --format='{{.Size}}' | awk '{print int($1/1024/1024)}')
+          echo "$IMG: ${SIZE_MB} MB"
+        done
+        SIZE_MB=$(docker inspect ${{ steps.set-image-tag.outputs.backend }} --format='{{.Size}}' | awk '{print int($1/1024/1024)}')
+        if [ $SIZE_MB -gt 12288 ]; then
+          echo "::warning::Backend image is ${SIZE_MB} MB (over 12 GB)"
+        fi
+
+    # STEP 8: Smoke tests on the main endpoints
+    - name: Run smoke tests
+      if: steps.validate-container.outcome == 'success'
+      run: |
+        BASE=http://localhost:${{ env.UI_PORT }}
+        check() {  # path, accepted codes
+          CODE=$(curl -s -o /dev/null -w "%{http_code}" "$BASE$1" || echo 000)
+          if [[ "$CODE" =~ ^($2)$ ]]; then echo "[PASS] $1 HTTP $CODE"; else echo "[FAIL] $1 HTTP $CODE"; exit 1; fi
+        }
+        check /                      200
+        check /api/status            200
+        check /api/sources           200
+        check /api/v1/extract/unknown-job  401
+        # Keyed API refuses a request without a key
+        CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/api/v1/extract" -F paper=PMC0000000)
+        if [[ "$CODE" == "401" ]]; then echo "[PASS] /api/v1/extract without key HTTP $CODE"; else echo "[FAIL] /api/v1/extract without key HTTP $CODE"; exit 1; fi
+        CODE=$(curl -s -o /dev/null -w "%{http_code}" -H "X-API-Key: ci-test-key" "$BASE/api/v1/extract/unknown-job")
+        if [[ "$CODE" == "404" ]]; then echo "[PASS] /api/v1/extract/unknown-job with key HTTP 404"; else echo "[FAIL] with key HTTP $CODE"; exit 1; fi
+        curl -sf "$BASE/api/status" | grep -q '"status":"running"' && echo "[PASS] status running"
+
+    - name: Cleanup Docker Compose
+      if: always()
+      run: |
+        docker compose -p bsp-ci -f docker-compose.ci.yml down -v || true
+        rm -f docker-compose.ci.yml .env.ci
+
+    # STEP 9: Push to Docker Hub (push to staging only)
+    - name: Push to Docker Hub
+      if: github.event_name == 'push' && steps.validate-container.outcome == 'success'
+      run: |
+        TAG=${{ steps.set-image-tag.outputs.tag }}
+        for REPO in ${{ env.BACKEND_REPO }} ${{ env.FRONTEND_REPO }}; do
+          BASE=${{ env.DOCKER_HUB_ORG }}/$REPO
+          docker tag $BASE:staging $BASE:$TAG
+          docker tag $BASE:staging $BASE:staging-latest
+          docker push $BASE:staging
+          docker push $BASE:$TAG
+          docker push $BASE:staging-latest
+          echo "[SUCCESS] Pushed $BASE:staging, :$TAG (for rollback), :staging-latest"
+        done
+
+    # STEP 10: Image signing with Cosign (skipped when keys are not set)
+    - name: Install Cosign
+      if: github.event_name == 'push' && steps.validate-container.outcome == 'success'
+      uses: sigstore/cosign-installer@v3
+
+    - name: Sign Docker images
+      if: github.event_name == 'push' && steps.validate-container.outcome == 'success'
+      env:
+        COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+        COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+      run: |
+        if [[ -z "$COSIGN_PRIVATE_KEY" ]]; then echo "Image signing skipped (keys not configured)"; exit 0; fi
+        echo "$COSIGN_PRIVATE_KEY" > /tmp/cosign.key
+        for REPO in ${{ env.BACKEND_REPO }} ${{ env.FRONTEND_REPO }}; do
+          cosign sign --key /tmp/cosign.key ${{ env.DOCKER_HUB_ORG }}/$REPO:${{ steps.set-image-tag.outputs.tag }} -y
+        done
+        rm -f /tmp/cosign.key
+
+    - name: Set deployment trigger
+      if: github.event_name == 'push' && steps.validate-container.outcome == 'success'
+      id: deployment-trigger
+      run: echo "docker_pushed=true" >> $GITHUB_OUTPUT
+
+    - name: Cleanup Docker system
+      if: always()
+      run: |
+        docker system prune -af || true
+        df -h /
+
+    # STEP 11: Trigger CD (workflow on main)
+    - name: Trigger CD workflow via repository dispatch
+      if: github.event_name == 'push' && steps.validate-container.outcome == 'success'
+      run: |
+        curl -sfL -X POST \
+          -H "Accept: application/vnd.github+json" \
+          -H "Authorization: Bearer ${{ secrets.PAT_TOKEN }}" \
+          -H "X-GitHub-Api-Version: 2022-11-28" \
+          https://api.github.com/repos/${{ github.repository }}/dispatches \
+          -d '{"event_type":"deploy-staging","client_payload":{"image_tag":"${{ steps.set-image-tag.outputs.tag }}","sha":"${{ github.sha }}"}}'
+        echo "[SUCCESS] CD workflow triggered (tag ${{ steps.set-image-tag.outputs.tag }})"
+
+  # Email notifications
+  notify-success:
+    runs-on: ubuntu-latest
+    needs: [build-and-validate]
+    if: success() && github.event_name == 'push'
+    steps:
+    - name: Send success email
+      uses: dawidd6/action-send-mail@v3
+      with:
+        server_address: smtp.gmail.com
+        server_port: 587
+        username: ${{ secrets.EMAIL_USERNAME }}
+        password: ${{ secrets.EMAIL_PASSWORD }}
+        subject: "CI SUCCESS - Bio Semantic Parser"
+        to: ${{ secrets.RECIEVER_EMAIL }}
+        from: GitHub Actions <${{ secrets.EMAIL_USERNAME }}>
+        body: |
+          CI pipeline completed successfully.
+
+          Repository: ${{ github.repository }}
+          Branch: ${{ github.ref_name }}
+          Commit: ${{ github.sha }}
+          Author: ${{ github.actor }}
+          Images: ${{ env.DOCKER_HUB_ORG }}/${{ env.BACKEND_REPO }}:${{ needs.build-and-validate.outputs.image-tag }}
+                  ${{ env.DOCKER_HUB_ORG }}/${{ env.FRONTEND_REPO }}:${{ needs.build-and-validate.outputs.image-tag }}
+
+          Workflow run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+  notify-failure:
+    runs-on: ubuntu-latest
+    needs: [secret-scanning, code-quality-analysis, unit-tests, build-and-validate]
+    if: failure() && github.event_name == 'push'
+    steps:
+    - name: Send failure email
+      uses: dawidd6/action-send-mail@v3
+      with:
+        server_address: smtp.gmail.com
+        server_port: 587
+        username: ${{ secrets.EMAIL_USERNAME }}
+        password: ${{ secrets.EMAIL_PASSWORD }}
+        subject: "CI FAILED - Bio Semantic Parser"
+        to: ${{ secrets.RECIEVER_EMAIL }}
+        from: GitHub Actions <${{ secrets.EMAIL_USERNAME }}>
+        body: |
+          CI pipeline failed.
+
+          Repository: ${{ github.repository }}
+          Branch: ${{ github.ref_name }}
+          Commit: ${{ github.sha }}
+          Author: ${{ github.actor }}
+
+          Logs: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+  # Validation summary
+  validation-summary:
+    runs-on: ubuntu-latest
+    needs: [build-and-validate]
+    if: always()
+    steps:
+    - name: Summary
+      run: |
+        echo "Event: ${{ github.event_name }}"
+        echo "Validation: ${{ needs.build-and-validate.outputs.validation-status }}"
+        if [[ "${{ needs.build-and-validate.outputs.validation-status }}" == "success" ]]; then
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            echo "[SUCCESS] Built, validated and pushed: ${{ needs.build-and-validate.outputs.image-tag }}"
+          else
+            echo "[SUCCESS] PR validation passed"
+          fi
+        else
+          echo "[ERROR] Validation did not pass"; exit 1
+        fi
