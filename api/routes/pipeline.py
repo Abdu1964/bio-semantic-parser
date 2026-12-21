@@ -1,7 +1,6 @@
 """Routes: /api/run, /api/run/test, /api/stop, /ws/{run_id}."""
 import asyncio
 import json
-import shutil
 import sys
 import threading
 import uuid
@@ -245,12 +244,8 @@ async def start_run(
     _stop_flags[run_id] = False
 
     if input_type == "pdf" and pdf_file:
-        upload_dir = _ROOT / "data" / "uploads"
-        upload_dir.mkdir(parents=True, exist_ok=True)
-        dest = upload_dir / Path(pdf_file.filename).name     # no directory parts from the client
-        with open(dest, "wb") as f:
-            shutil.copyfileobj(pdf_file.file, f)
-        input_value = str(dest)
+        from api.pipeline_utils import save_upload
+        input_value = str(save_upload(pdf_file.file, pdf_file.filename, _ROOT / "data" / "uploads"))
 
     loop = asyncio.get_event_loop()
 

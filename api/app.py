@@ -41,6 +41,8 @@ async def _lifespan(application):
     import threading
     from api.pipeline_runner import warm_models
     threading.Thread(target=warm_models, daemon=True).start()
+    from api.routes.extract_api import resume_jobs
+    resume_jobs()                                  # API and batch jobs a restart interrupted run again
     yield
 
 

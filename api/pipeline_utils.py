@@ -187,13 +187,54 @@ def _count_run_nodes(run_dir):
         return 0
 
 
-def _upload_id(path) -> str:
-    """Paper ID from an upload's file name, without archive suffixes ('paper.tar.gz' → 'paper')."""
-    name = Path(path).name
-    for suffix in (".tar.gz", ".tar.bz2", ".tar.xz", ".nxml.gz", ".xml.gz", ".pdf.gz"):
+_ARCHIVE_SUFFIXES = (".tar.gz", ".tar.bz2", ".tar.xz", ".nxml.gz", ".xml.gz", ".pdf.gz")
+
+
+def _split_name(name: str) -> tuple:
+    """('paper.tar.gz') → ('paper', '.tar.gz'); ('paper.docx') → ('paper', '.docx')."""
+    for suffix in _ARCHIVE_SUFFIXES:
         if name.lower().endswith(suffix):
-            return name[: -len(suffix)]
-    return Path(name).stem
+            return name[: -len(suffix)], name[-len(suffix):]
+    return Path(name).stem, Path(name).suffix
+
+
+def _file_hash(path) -> str:
+    """First 8 hex digits of the file's SHA-256."""
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()[:8]
+
+
+def _upload_id(path) -> str:
+    """Paper ID of an upload: its name without suffixes plus a hash of its content
+    ('paper.tar.gz' → 'paper-1a2b3c4d'). Same file, same ID; different files never share one."""
+    base, _ = _split_name(Path(path).name)
+    tag = _file_hash(path)
+    return base if base.endswith("-" + tag) else f"{base}-{tag}"
+
+
+def save_upload(fileobj, filename: str, upload_dir: Path) -> Path:
+    """Store an upload under its own name (no directory parts from the client).
+    A different file with a name already taken is stored as '<name>-<hash><suffix>', so it overwrites nothing."""
+    import shutil, uuid
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    name = Path(filename).name
+    tmp  = upload_dir / f".{uuid.uuid4().hex}.part"
+    with open(tmp, "wb") as f:
+        shutil.copyfileobj(fileobj, f)
+    tag  = _file_hash(tmp)
+    dest = upload_dir / name
+    if dest.exists() and _file_hash(dest) != tag:
+        base, suffix = _split_name(name)
+        dest = upload_dir / f"{base}-{tag}{suffix}"
+    if dest.exists():                                   # the same file uploaded again
+        tmp.unlink()
+    else:
+        tmp.replace(dest)
+    return dest
 
 
 def _resolve_input(input_type, input_value, source_name, all_sources, scheduler):
@@ -241,12 +282,14 @@ def _resolve_input(input_type, input_value, source_name, all_sources, scheduler)
         doc_id = hashlib.sha256(val.encode()).hexdigest()[:16]
         return src, doc_id, val
 
-    _uploads = [p for p in Path("data/uploads").iterdir() if p.is_file() and _upload_id(p) == val] \
-        if Path("data/uploads").is_dir() else []
+    _dir = Path("data/uploads")                   # an upload run again by its ID, or by its plain name (newest)
+    _uploads = sorted((p for p in _dir.iterdir() if p.is_file() and not p.name.startswith(".")
+                       and val in (_split_name(p.name)[0], _upload_id(p))),
+                      key=lambda p: -p.stat().st_mtime) if _dir.is_dir() else []
     if _uploads:
         src = {"name": "pdf", "type": "file", "format": "pdf",
                "base_url": None, "id_field": None}
-        return src, val, str(_uploads[0])
+        return src, _upload_id(_uploads[0]), str(_uploads[0])
 
     src    = src_map.get(input_type, all_sources[0])
     doc_id = hashlib.sha256(val.encode()).hexdigest()
