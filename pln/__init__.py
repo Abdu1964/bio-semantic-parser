@@ -1,10 +1,22 @@
 """PLN reasoning over the papers' facts. Entry point: PLNModule (on when ENABLE_PLN=true).
 
+PLNModule is the orchestrator: Layer 8 and the PLN tab call only it. It runs the 4 stages in order, holds
+their state, and hands the results to the UI; the work itself is done by the files named below.
+
     Stage 1  Facts in      load_paper(): each paper's MeTTa facts become atoms     pln/bridge/metta_adapter.py
     Stage 2  Truth values  one truth value per fact from every paper stating it   pln/facts.py
     Stage 3  Rules         refresh_rules(): from the schema and from the facts    pln/rules/
     Stage 4  Proofs out    inferred(): forward chaining derives new facts         pln/chaining/forward_chainer.py
                            ask(): a question answered by backward chaining        pln/query/, backward_chainer.py
+    Output                 save_inferred(), generate_visualization()              pln/writer/
+
+Flow
+    _ensure_components()   once: adapter, forward + backward chainer (one PeTTaChainer atomspace), reasoner, writer
+    load_paper()           per paper: truth from DBs → read facts → merge repeats → FactStore.add → _update_chainer
+    refresh_rules()        when facts changed: schema rules + learned rules → forward chainer
+    run_inference()        forward chaining over all facts           → inferred(), all_facts()
+    ask(question)          backward chaining; answers get papers, organisms, names
+    UI lookups             original_atoms, facts, names, papers, fact_papers, rule_counts, backward_found
 """
 from __future__ import annotations
 
@@ -52,6 +64,8 @@ class PLNModule:
         self._forward.compatible = species_compatible
         self._forward.type_fits = types_fit
         self._forward.entity_type = lambda term: self._adapter.entities.get(term, {}).get('type', '')
+        self._forward.entity_name = lambda term: self._adapter.entities.get(term, {}).get('name', term)
+        self._forward.fact_note = self._truth_note
         self._forward.load_rules_file(self._cfg.lib_path)          # PLN helper functions
         self._backward = BackwardChainer(self._cfg, self._forward.handler())   # shares the atomspace
         self._reasoner = PLNReasoner(self._cfg, self._forward, self._backward)
@@ -103,6 +117,24 @@ class PLNModule:
                 truth[k] = (truth[k][0], max(truth[k][1], c)) if k in truth else (s, c)
         return truth
 
+    def _truth_note(self, name: str) -> str:
+        """Where a stated fact's truth value comes from: its papers, how much each counts, and c = n/(n+1)."""
+        from pln.chaining.explain import evidence
+        f = self._store.facts.get(name)
+        if not f:
+            return ''
+        m = self._atom_meta.get(name, {})
+        papers = len(set(self._store.papers(name)))
+        kinds = [f"{k} counts {w:g}" for k, w in
+                 (('cited', self._cfg.cited_weight), ('predicted', self._cfg.predicted_weight))
+                 if k in (str(m.get('evidence_source', '')).lower(), str(m.get('evidence_kind', '')).lower())]
+        score = ("1 − the extraction's confidence score: papers state it does not hold" if f.polarity == {'-'}
+                 else "the extraction's confidence score (Layer 7)")
+        counts = f" ({', '.join(kinds)})" if kinds else ''
+        contested = " · stated in some papers and denied in others: revised" if f.name in self._store.contested() else ''
+        return (f"strength {f.strength:.3f}: {score}. confidence: {papers} paper{'s' if papers != 1 else ''}{counts}"
+                f" → evidence n = {evidence(f.confidence):.2f} → c = n/(n+1) = {f.confidence:.3f}{contested}")
+
     def _update_chainer(self, new: list, revised: list) -> None:
         from pln.bridge.metta_adapter import _pascal
         fwd = self._forward
@@ -118,8 +150,8 @@ class PLNModule:
         if new or revised:
             self._backward.found = {}                    # proofs for earlier questions may rest on rules that change
 
-    # ── Stage 3: rules ─────────────────────────────────────────────────────────
-
+    # ── Stage 3: build the rules ─────────────────────────────────────────────────────────
+    
     def refresh_rules(self) -> None:
         """Rules for the loaded facts: from the schema (Biolink parents and symmetry, RO transitivity) and learned
         from the facts' own patterns. Rebuilt only after facts were added."""
@@ -140,7 +172,7 @@ class PLNModule:
         """How many rules came from the schema and how many were learned from the facts."""
         return dict(self._rule_counts)
 
-    # ── Stage 4: proofs out ────────────────────────────────────────────────────
+    # ── Stage 4a: drive new facts - proofs out ────────────────────────────────────────────────────
 
     def run_inference(self) -> None:
         """Forward chaining: derive every fact the rules imply."""
@@ -149,7 +181,7 @@ class PLNModule:
         self._ensure_components()
         self.refresh_rules()
         self._forward.materialize(steps=self._cfg.forward_steps)
-
+   #forward chaining over all facts
     def inferred(self) -> list[str]:
         """Atoms derived by the rules: forward chaining's, then those proved for questions."""
         if self._forward is None:
@@ -160,7 +192,7 @@ class PLNModule:
         seen = {tuple(_parse_result(a)[1:4]) for a in forward}            # same triple found both ways: once
         return forward + [v['atom'] for v in self._backward.found.values()
                           if tuple(_parse_result(v['atom'])[1:4]) not in seen]
-
+    #stage 4b - answer questions -backward chaining
     def ask(self, question: str, raw_pln_query: str | None = None):
         """Answer a question by backward chaining. Returns a ReasoningResult."""
         from pln.query.reasoner import ReasoningResult, knowledge_step
@@ -225,7 +257,7 @@ class PLNModule:
                 names[_id_key(eid)].add(label)
         return names
 
-    # ── Output files ───────────────────────────────────────────────────────────
+    # ── answers lookups for the UI- Output files ───────────────────────────────────────────────────────────
 
     def save_inferred(self, run_dir: str | Path) -> Path | None:
         """Write inferred-only atoms to run_dir/pln_inferred.metta."""
@@ -235,15 +267,24 @@ class PLNModule:
             self.original_atoms(), self._forward.all_facts(),
             metta_path=Path(run_dir) / "pln_inferred.metta", json_path=Path(run_dir) / "pln_inferred.json",
         ) and (Path(run_dir) / "pln_inferred.metta")
-
-    def generate_visualization(self, run_dir: str | Path, paper_id: str = '') -> Path | None:
-        """Forward-chain and write pln_graph.html; None when PLN is disabled."""
+    #generate visualization
+    def generate_visualization(self, run_dir: str | Path, paper_id: str = '', out_path: str | Path | None = None) -> Path | None:
+        """Forward-chain and write the PLN page (pln/writer/pln_visualizer.py): one paper's, at run_dir/pln_graph.html,
+        or all papers' at out_path. Stated facts carry their truth note and 5 confidence channels, inferred ones
+        their proof steps. None when PLN is disabled."""
         if not self._cfg.enabled:
             return None
-        from pln.writer.pln_visualizer import generate_pln_html
+        from pln.bridge.metta_adapter import _pascal
+        from pln.writer.pln_visualizer import channels_by_fact, generate_pln_html
         from pln.writer.pln_writer import graph_meta
         self.run_inference()
-        meta = graph_meta(self._atom_meta, self._forward.derivations(), self._backward.found)
+        channels = channels_by_fact([s['run_dir'] for s in self._sources if s['run_dir']])
+        key = lambda f: (_pascal(f.relation), f.subject, f.object)
+        stated = {n: {**m, '_truth_note': self._truth_note(n),
+                      '_channels': channels.get(key(self._store.facts[n]), {}) if n in self._store.facts else {}}
+                  for n, m in self._atom_meta.items()}
+        meta = graph_meta(stated, self._forward.derivations(), self._backward.found)
         return generate_pln_html(original_atoms=self.original_atoms(), all_atoms=self.all_facts(),
-                                 out_path=Path(run_dir) / "pln_graph.html", paper_id=paper_id, atom_meta=meta,
-                                 label_map=self._label_map, entities=self._adapter.entities)
+                                 out_path=Path(out_path) if out_path else Path(run_dir) / "pln_graph.html",
+                                 paper_id=paper_id, atom_meta=meta, label_map=self._label_map,
+                                 entities=self._adapter.entities)

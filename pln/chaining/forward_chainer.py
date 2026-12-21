@@ -109,6 +109,8 @@ class ForwardChainer:
         self.species: dict[str, set] = {}    # fact name → organisms its papers state it for
         self.compatible = None               # (species a, species b) → may they be combined; None: always
         self.entity_type = lambda term: ''   # entity symbol → its type ('gene', 'disease'…), set by PLNModule
+        self.entity_name = lambda term: term  # entity symbol → its name, set by PLNModule
+        self.fact_note = lambda name: ''     # fact name → where its truth value comes from, set by PLNModule
         self.type_fits = None                # (relation, subject type, object type) → fits; None: always
         self._derived_atoms: list[str] = []
         self._derivations: dict[str, dict] = {}
@@ -145,7 +147,7 @@ class ForwardChainer:
         try:
             self._handler.remove_statement(name)
         except Exception:
-            pass
+            passprevi
         self._handler.add_atom(atom)
         self._facts[name] = atom
 
@@ -297,7 +299,7 @@ class ForwardChainer:
                     'premise1': labels[0][0], 'premise1_stv': labels[0][1],
                     'premise2': labels[1][0], 'premise2_stv': labels[1][1],
                     'conclusion': f"{_entity_id(s)} —[{p}]→ {_entity_id(o)}",
-                    'derived_s': sv, 'derived_c': cv, 'proof': proof,
+                    'derived_s': sv, 'derived_c': cv, 'proof': proof, 'steps': self.explain(proof, (sv, cv)),
                 }))
             self._by_pred[pred] = found
         self._flatten()
@@ -338,6 +340,56 @@ class ForwardChainer:
         return [{'name': n, 'stv': list(self._rules.get(n, (0, 0))),
                  **{k: sorted(v) if isinstance(v, set) else v for k, v in i.items()}}     # JSON has no sets
                 for n, i in self._rule_info.items()]
+
+    def explain(self, proof: str, final: tuple | None = None) -> list[dict]:
+        """Each rule step of a proof with its premises and arithmetic (pln/chaining/explain.py), named for reading.
+        final: PeTTaChainer's truth value; when the steps' arithmetic does not reproduce it, the steps are marked
+        not exact and the last one carries PeTTaChainer's value."""
+        from pln.chaining.explain import steps
+
+        def fact(name):
+            atom = self._facts.get(name)
+            m = atom and _STATEMENT_RE.match(atom.strip())
+            if not m:
+                return None
+            s, o = _split_top(m.group(3))[:2]
+            return (m.group(2), _entity_id(s), _entity_id(o)), (float(m.group(4)), float(m.group(5))), self.fact_note(name)
+
+        def rule(name):
+            info = self._rule_info.get(name, {})
+            return info.get('text', ''), self._rules.get(name, (1.0, 1.0)), info.get('meaning', '')
+
+        named = lambda t: [re.sub(r'(?<!^)(?=[A-Z])', ' ', t[0]).lower(), self.entity_name(t[1]), self.entity_name(t[2])]
+        out = steps(proof, fact, rule)
+        last = out[-1]['stv'] if out else None
+        exact = not final or not out or (last is not None and abs(last[0] - final[0]) <= 0.005
+                                         and abs(last[1] - final[1]) <= 0.005)
+        for st in out:
+            st['exact'] = exact
+            st['result_ids'] = st['result'][1:]
+            st['result'] = named(st['result'])
+            for p in st['premises']:
+                p['ids'] = p['triple'][1:]
+                p['triple'] = named(p['triple'])
+        if out and not exact:
+            out[-1]['stv'] = list(final)
+            out[-1]['petta'] = self._petta_terms(out[-1], final)
+        return out
+
+    @staticmethod
+    def _petta_terms(step: dict, final: tuple) -> dict | None:
+        """PeTTaChainer's modus ponens: s = s_rule·s_premise + s_otherwise·(1 − s_premise), where s_otherwise is how
+        often the conclusion holds when the premise does not. Its result gives every term but s_otherwise, which is
+        read back from it; None when the premise's value is unknown or the read-back is out of range (merged proofs)."""
+        prem = step.get('both') or (step['premises'][0]['stv'] if len(step['premises']) == 1 else None)
+        if not prem or prem[0] >= 0.99:
+            return None
+        rs, ps = step['rule_stv'][0], prem[0]
+        other = (final[0] - rs * ps) / (1 - ps)
+        if not -0.01 <= other <= 1.01:
+            return None
+        return {'rule_s': rs, 'rule_c': step['rule_stv'][1], 'premise_s': ps, 'premise_c': prem[1],
+                'otherwise': min(1.0, max(0.0, other)), 'strength': final[0], 'confidence': final[1]}
 
     def premise_label(self, proof: str) -> str:
         """'subject —[P]→ object (stv s c)' for a premise proof."""

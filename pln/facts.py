@@ -1,5 +1,6 @@
 """Stage 2 of PLN: the stated facts of every loaded paper, one per triple, each with one truth value.
-
+   the adapter gives each statement its own STV, and facts.py merges the STVs of the same fact. 
+   Agreement raises confidence, and disagreement pulls strength toward 0.5.
     1. Merge in a paper   merge_repeats(): a fact a paper states more than once (also as found and as not
                           found) is one fact, truth values combined by PLN revision
     2. Merge papers       FactStore.add(): a fact another paper already gave stays one fact; its truth value
@@ -12,40 +13,67 @@ import re
 from dataclasses import replace
 
 from pln.bridge.metta_adapter import Fact, _pascal
-from pln.chaining.truth_revision import revise
+
+#takes several truth values for the same fact and returns one truth value. It's the book's §5.10.2 rule
+def revise(stvs: list[tuple[float, float]], c: float = 0.0) -> tuple[float, float]:
+    """PLN revision: one truth value from several pieces of evidence for one statement.
+    Goertzel et al., Probabilistic Logic Networks (Springer 2008), §5.10.2 p.116, doi:10.1007/978-0-387-76872-4
+    draft PDF: https://people.csail.mit.edu/zucker/PLN_BOOK_6_27_08.pdf (PDF page 120)
+
+    The book, for evidence (s1, n1) and (s2, n2), n = evidence count:
+      Step 2  weights     w1 = n1/(n1+n2),  w2 = n2/(n1+n2)
+      Step 3  strength    s = w1·s1 + w2·s2
+      Step 4  count       n = n1 + n2 − c·min(n1, n2)
+                          c = overlap, as in the book: 0 = separate evidence, 1 = the same evidence
+    An STV holds a confidence, not a count, so two steps convert (PLN: confidence = n/(n+k), k = 1):
+      Step 1  count       n = conf/(1 − conf)
+      Step 5  confidence  conf = n/(n + 1)
+    More than two inputs: w_i = n_i/Σn, and n = Σn − c·(Σn − max n), the same rule for two."""
+    #conf = n/n+1
+    # this is simply n=conf/(1-conf) for each evidence piece, use 0.9999 becasue if confidence is 1, n=conf/(1-conf) can't devide by zero
+    counts = [min(conf, 0.9999) / (1.0 - min(conf, 0.9999)) for _, conf in stvs]  #       # 1  (conf 1 = infinite count)
+    total = sum(counts)
+    if total == 0:
+        return sum(s for s, _ in stvs) / len(stvs), 0.0
+    s = sum(n / total * s for n, (s, _) in zip(counts, stvs))                      # 2, 3
+    n = total - c * (total - max(counts))                                    # 4
+    return min(1.0, s), n / (n + 1.0)                                              # 5
 
 
+#one paper repeats a fact,S
 def merge_repeats(facts: list[Fact]) -> list[Fact]:
     """One Fact per name: truth values revised, polarities and scopes joined, the latest lines kept."""
+    #step 1 : group facts by name
     groups: dict[str, list[Fact]] = {}
     for f in facts:
+        #give me the list for this name
         groups.setdefault(f.name, []).append(f)
     merged = []
+    #step2 : handle each group of facts with the same name
     for same in groups.values():
-        stv = (same[0].strength, same[0].confidence)
-        for f in same[1:]:
-            stv = revise(stv, (f.strength, f.confidence))
+        #Step 3: combine the truth values (same stance: one paper's evidence once; opposite: revised)
+        pol = lambda f: '±' if len(f.polarity) == 2 else next(iter(f.polarity))
+        stv = combined([(pol(f), f.strength, f.confidence) for f in same])
+        #Step 4: combine the scopes and polarities
         scope: dict[str, set] = {}
         for f in same:
             for k, v in f.scope.items():
                 scope.setdefault(k, set()).update(v)
+        #step 5 build the merged fact
         merged.append(replace(same[0], strength=round(stv[0], 3), confidence=round(stv[1], 3), scope=scope,
                               polarity=set().union(*(f.polarity for f in same)), meta=same[-1].meta))
     return merged
 
-
+#two papers agree,
 def combined(stated: list[tuple]) -> tuple[float, float]:
-    """One truth value from every paper's (polarity, strength, confidence) for a fact: papers that agree give the
-    mean strength and the highest confidence (the store's N/(N+1) already counts them); opposite stances are
-    combined by PLN revision."""
-    groups: dict = {}
-    for pol, s, c in stated:
-        groups.setdefault(pol, []).append((s, c))
-    stvs = [(sum(s for s, _ in g) / len(g), max(c for _, c in g)) for g in groups.values()]
-    out = stvs[0]
-    for x in stvs[1:]:
-        out = revise(out, x)
-    return out
+    """One truth value from (polarity, strength, confidence) statements of a fact.
+    Same stance: c = 1 (overlap). Each statement's confidence already counts every paper on that side (DB N/(N+1)),
+    so they share their evidence: count = the largest, strength = count-weighted mean.
+    Opposite stances: c = 0. Different papers, separate evidence."""
+    sides: dict = {}
+    for pol, s, conf in stated:
+        sides.setdefault(pol, []).append((s, conf))
+    return revise([revise(g, c=1.0) for g in sides.values()], c=0.0)
 
 
 class FactStore:
@@ -66,10 +94,10 @@ class FactStore:
         known.polarity |= fact.polarity
         for k, v in fact.scope.items():
             known.scope.setdefault(k, set()).update(v)
-        s, c = combined([x[1:] for x in self._stated[fact.name]])
-        if (round(s, 3), round(c, 3)) == (known.strength, known.confidence):
+        s, conf = combined([x[1:] for x in self._stated[fact.name]])
+        if (round(s, 3), round(conf, 3)) == (known.strength, known.confidence):
             return ''
-        known.strength, known.confidence = round(s, 3), round(c, 3)
+        known.strength, known.confidence = round(s, 3), round(conf, 3)
         return 'revised'
 
     def atoms(self) -> list[str]:

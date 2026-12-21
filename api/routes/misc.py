@@ -158,9 +158,14 @@ async def checkpoint_status(doc_id: str = "", filename: str = ""):
         return {"has_checkpoint": False, "error": str(exc)}
 
 
+def _pln_on() -> bool:
+    """ENABLE_PLN: off hides every PLN feature, in the UI and in what the API returns."""
+    return os.getenv("ENABLE_PLN", "false").lower() == "true"
+
+
 @router.get("/api/config")
 async def get_config():
-    return {"enable_pln": os.getenv("ENABLE_PLN", "false").lower() == "true"}
+    return {"enable_pln": _pln_on()}
 
 
 @router.post("/api/resume-from-layer")
@@ -281,8 +286,7 @@ def results_for(doc_id: str, all_facts: bool = False) -> dict | None:
 
     graph_html = run_dir / "graph.html"
     ver_html   = run_dir / "verification_report.html"
-    pln_html   = (run_dir / "pln_graph.html") if (run_dir / "pln_graph.html").exists() \
-                 else (run_dir / "pln" / "pln_graph.html")
+    pln_html   = run_dir / "pln_graph.html"                               # the paper's PLN page
 
     from api.pipeline_utils import _count_run_edges, _count_run_nodes
     neo4j_edges = _count_run_edges(run_dir, "neo4j")
@@ -295,7 +299,7 @@ def results_for(doc_id: str, all_facts: bool = False) -> dict | None:
     return {
         "run_dir":        str(run_dir),
         "graph_html":     str(graph_html)  if graph_html.exists()  else "",
-        "pln_html":       str(pln_html)    if pln_html.exists()    else "",
+        "pln_html":       str(pln_html)    if pln_html.exists() and _pln_on() else "",
         "ver_html":       str(ver_html)    if ver_html.exists()    else "",
         "staging_db":     str(staging_db)  if staging_db else "",
         "neo4j_edges":    neo4j_edges,

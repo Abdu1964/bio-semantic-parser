@@ -81,7 +81,8 @@ function plnSideBack() {
   const w = document.getElementById('pln-tab-frame').contentWindow;
   document.querySelectorAll('.ps-card').forEach(c => c.classList.remove('on'));
   _plnSideRun([]);                                    // restore the answer styling
-  try { w.eval(`_infVia = ''; _infSel = null; document.getElementById('inf-drawer').style.display = 'none'; showReasoned();`); } catch (e) {}
+  try { w.eval(`var d = document.getElementById('inf-drawer'); if (d) d.style.display = 'none';
+                if (typeof showReasoned === 'function') showReasoned();`); } catch (e) {}
 }
 
 async function plnSideAsk() {

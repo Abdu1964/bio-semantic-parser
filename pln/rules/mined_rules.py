@@ -40,6 +40,7 @@ def mine_rules(facts: list[tuple[str, str, str]], min_support: int = 2, min_cove
     at least min_coverage of R's facts (head coverage, as in AMIE), the 95% lower bound of its rate is at least
     min_strength, and that bound is min_lift times above how often R holds between connected entities anyway —
     coincidences and rates resting on few cases fail one of these."""
+    #1. Build lookup tables (L43–54)
     pairs = defaultdict(set)                                   # R → {(a, b)}
     between = defaultdict(set)                                 # (a, b) → relations from a to b
     outs, ins = defaultdict(set), defaultdict(set)             # a → entities it points to / c → entities pointing to c

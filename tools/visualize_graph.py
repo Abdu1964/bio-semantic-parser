@@ -27,6 +27,11 @@ import json
 import re
 from pathlib import Path
 
+try:                                                    # PLN proof view (steps and arithmetic); none without pln/
+    from pln.writer.proof_html import PROOF_JS as _PROOF_JS
+except ImportError:
+    _PROOF_JS = ""
+
 
 # ── Colour palette ─────────────────────────────────────────────────────────────
 
@@ -326,7 +331,7 @@ def build_graph_data(neo4j_dirs: list) -> tuple:
 
 def render_html(nodes: dict, edges: list, output_path: Path, title: str,
                 paper_meta: dict = None, papers_panel: list = None,
-                fast_physics: bool = False) -> None:
+                fast_physics: bool = False, paper_order: list = None) -> None:
     """
     Generate a rich interactive HTML graph with click panels.
 
@@ -412,6 +417,7 @@ def render_html(nodes: dict, edges: list, output_path: Path, title: str,
             "_inferred":     inf,
             "_via":          e.get("inferred_via", ""),
             "_trace":        e.get("trace"),
+            "_pln":          e.get("pln"),
             # source_paper may be empty when rebuilt from unified DB (uses source_papers JSON)
             # fall back to first entry of source_papers JSON array
             "_paper":        (e.get("source_paper", "") or
@@ -756,7 +762,7 @@ def render_html(nodes: dict, edges: list, output_path: Path, title: str,
 <div id="main">
   <div id="graph-container">
     <div id="network"></div>
-    <div id="inf-drawer"><div class="ifd-head" id="ifd-head"></div><div class="ifd-body" id="ifd-body"></div></div>
+    <div id="inf-drawer"><div id="ifd-grip" title="Drag to resize"></div><div class="ifd-head" id="ifd-head"></div><div class="ifd-body" id="ifd-body"></div></div>
     <div id="legend">
       <h4>Node types</h4>
       {"".join(f'<div class="legend-item"><div class="legend-dot" style="background:{c}"></div>{t.replace("_"," ").title()}</div>' for t, c in legend_nodes[:10])}
@@ -777,6 +783,7 @@ def render_html(nodes: dict, edges: list, output_path: Path, title: str,
 </div>
 
 <script>
+{_PROOF_JS}
 // Debug: show error visually if vis fails
 window.onerror = function(msg, src, line) {{
   var el = document.getElementById('network');
@@ -789,6 +796,7 @@ if (typeof vis === 'undefined') {{
 
 const NODES_DATA = {nodes_json};
 const EDGES_DATA = {edges_json};
+const PAPER_ORDER = {json.dumps(paper_order or [])};   // paper IDs, newest run first
 
 function esc(s) {{
   return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
@@ -862,7 +870,10 @@ function paperLabel(p) {{
     }}
   }});
   const sel = document.getElementById('paper-filter');
-  [...labelToId.keys()].sort().forEach(label => {{
+  const rank = new Map();                          // newest run first; papers with no run date after, by name
+  PAPER_ORDER.forEach((id, i) => {{ const l = paperLabel(id); if (!rank.has(l)) rank.set(l, i); }});
+  const at = l => rank.has(l) ? rank.get(l) : Infinity;
+  [...labelToId.keys()].sort((a, b) => at(a) - at(b) || a.localeCompare(b)).forEach(label => {{
     const opt = document.createElement('option');
     opt.value = label;   // use label as value so filter can match by name
     opt.textContent = '📄 ' + label;
@@ -942,7 +953,7 @@ function updatePaperBadge(paperId) {{
 }}
 
 // ── Inferred triples: scope follows the selected paper; a drawer lists them, one opens as its derivation ──
-let _curPaper = '', _infVia = '', _infSel = null, _drawerOpen = true;
+let _curPaper = '', _infVia = '', _infSel = null, _factSel = null, _drawerOpen = true;   // _factSel: a stated fact clicked
 (function () {{
   const st = document.createElement('style');
   st.textContent = `
@@ -950,6 +961,11 @@ let _curPaper = '', _infVia = '', _infSel = null, _drawerOpen = true;
     background:rgba(13,17,23,.93); backdrop-filter:blur(10px); border:1px solid rgba(168,85,247,.35); border-radius:14px;
     box-shadow:0 14px 44px rgba(0,0,0,.55); z-index:6; font:12px Inter,system-ui,sans-serif; color:#c9d1d9; overflow:hidden }}
   .ifd-head {{ display:flex; align-items:center; gap:10px; padding:10px 14px; border-bottom:1px solid rgba(255,255,255,.06) }}
+  #ifd-grip {{ height:12px; cursor:ns-resize; flex:none; display:flex; align-items:center; justify-content:center }}
+  #ifd-grip::after {{ content:''; width:44px; height:4px; border-radius:2px; background:rgba(168,85,247,.45); transition:background .15s, width .15s }}
+  #ifd-grip:hover::after, #inf-drawer.ifd-drag #ifd-grip::after {{ background:#c084fc; width:64px }}
+  #inf-drawer.ifd-drag {{ user-select:none }}
+  .ifd-body {{ scroll-behavior:smooth }}
   .ifd-title {{ font-weight:700; color:#e9d5ff; font-size:13px }}
   .ifd-scope {{ padding:2px 9px; border-radius:10px; background:rgba(168,85,247,.15); color:#c4b5fd }}
   .ifd-hint {{ color:#6e7681 }}
@@ -978,6 +994,30 @@ let _curPaper = '', _infVia = '', _infSel = null, _drawerOpen = true;
   .ifd-muted {{ color:#8b949e; margin-top:6px }}`;
   document.head.appendChild(st);
 }})();
+(function () {{                     // the drawer's height follows its grip; the height is kept for next time
+  const KEY = 'pln-drawer-height';
+  const box = () => document.getElementById('inf-drawer');
+  const apply = h => {{ const b = box(); if (b && h) {{ b.style.maxHeight = 'none'; b.style.height = h + 'px'; }} }};
+  document.addEventListener('DOMContentLoaded', () => {{
+    try {{ apply(parseInt(localStorage.getItem(KEY), 10) || 0); }} catch (x) {{}}
+    const grip = document.getElementById('ifd-grip');
+    if (!grip) return;
+    grip.addEventListener('pointerdown', ev => {{
+      const b = box(), area = b.parentElement.getBoundingClientRect();
+      b.classList.add('ifd-drag'); grip.setPointerCapture(ev.pointerId);
+      const move = e => apply(Math.round(Math.max(120, Math.min(area.height * 0.85, area.bottom - 14 - e.clientY))));
+      const up = () => {{
+        b.classList.remove('ifd-drag');
+        grip.removeEventListener('pointermove', move); grip.removeEventListener('pointerup', up);
+        try {{ localStorage.setItem(KEY, parseInt(b.style.height, 10)); }} catch (x) {{}}
+        const ids = new Set();                                   // keep what is shown in view above the drawer
+        edgesDS.get({{filter: e => !e.hidden}}).forEach(e => {{ ids.add(e.from); ids.add(e.to); }});
+        if (ids.size && ids.size < NODES_DATA.length) _fitAbove([...ids], true);
+      }};
+      grip.addEventListener('pointermove', move); grip.addEventListener('pointerup', up);
+    }});
+  }});
+}})();
 const _esc = t => String(t == null ? '' : t).replace(/[&<>"]/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}})[c]);
 const _nameOf = id => (NODES_DATA.find(n => n.id === id) || {{}})._name || id;
 const _words = r => String(r || '').replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
@@ -994,6 +1034,13 @@ function _inPaper(e, label) {{
 function _premiseEdges(e) {{
   const prem = ((e._trace || {{}}).premises || []).filter(p => p.from && p.to);
   return EDGES_DATA.filter(x => prem.some(p => p.from === x.from && p.to === x.to && p.rel === x._relation));
+}}
+const _key = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+function _usesFact(e, f) {{        // whether an inferred triple's proof starts from this stated fact
+  const rel = String(f._relation || '').replace(/_/g, ' '), a = _key(f.from), b = _key(f.to);
+  return ((e._trace || {{}}).steps || []).some(st => st.premises.some(p => p.stated && p.ids
+      && _key(p.ids[0]) === a && _key(p.ids[1]) === b && p.triple[0] === rel))
+    || _premiseEdges(e).some(x => x.id === f.id);
 }}
 function _infEdges(via) {{        // inferred triples of one direction ('' = both), within the selected paper
   const ways = v => v === 'both' ? ['forward', 'backward'] : [v || 'forward'];      // found both ways: under both
@@ -1027,7 +1074,7 @@ function _fitAbove(ids, animate) {{      // fit into the area the drawer leaves 
 }}
 function showReasoned() {{ _showEdges(_infEdges(''), false); }}
 function showInferred(via) {{
-  _infVia = via; _infSel = null;
+  _infVia = via; _infSel = null; _factSel = null;
   if (!via) {{
     document.getElementById('inf-drawer').style.display = 'none';
     if (_curPaper) filterByPaper(_curPaper); else {{
@@ -1047,12 +1094,14 @@ function toggleDrawer() {{
 }}
 function renderInfTable(via) {{
   const box = document.getElementById('inf-drawer'), head = document.getElementById('ifd-head'), body = document.getElementById('ifd-body');
-  const rows = _infEdges(via);
+  const fact = _factSel != null ? EDGES_DATA.find(x => String(x.id) === String(_factSel)) : null;
+  const rows = fact ? EDGES_DATA.filter(e => e._inferred && _usesFact(e, fact)) : _infEdges(via);
   const sel = _infSel != null ? EDGES_DATA.find(x => String(x.id) === String(_infSel)) : null;
-  const title = via === 'backward' ? '↩ Backward-inferred' : '⛓ Forward-inferred';
-  head.innerHTML = (sel ? `<button class="ifd-btn" onclick="backToList()">← All ${{rows.length}}</button>` : '')
+  const title = fact ? '⛓ Inferred from this fact' : via === 'backward' ? '↩ Backward-inferred' : '⛓ Forward-inferred';
+  head.innerHTML = (sel || fact ? `<button class="ifd-btn" onclick="backToList()">← All ${{fact ? 'inferred' : rows.length}}</button>` : '')
     + `<span class="ifd-title">${{title}} · ${{rows.length}}</span>`
-    + `<span class="ifd-scope">${{_curPaper ? _esc(_curPaper) : 'all papers'}}</span>`
+    + (fact ? `<span class="ifd-scope">${{_esc(_nameOf(fact.from))}} —[${{_esc(_words(fact._relation))}}]→ ${{_esc(_nameOf(fact.to))}}</span>`
+            : `<span class="ifd-scope">${{_curPaper ? _esc(_curPaper) : 'all papers'}}</span>`)
     + (sel ? '' : '<span class="ifd-hint">click a triple to see how it was inferred</span>')
     + `<button class="ifd-btn ifd-toggle" title="${{_drawerOpen ? 'Hide' : 'Show'}}" onclick="toggleDrawer()">${{_drawerOpen ? '▾' : '▴'}}</button>`;
   body.style.display = _drawerOpen ? '' : 'none';
@@ -1061,7 +1110,15 @@ function renderInfTable(via) {{
     const steps = (t.premises || []).map((p, k) => `<div class="ifd-step"><span class="ifd-num">${{k + 1}}</span><div>
         ${{_relText(p.text)}}${{/ \(inferred\)$/.test(p.text || '') ? ' <span class="ifd-kind">inferred earlier</span>' : ''}} <span class="ifd-pill">${{_esc(p.stv)}}</span>
         ${{p.papers && p.papers.length ? `<div class="ifd-src">from ${{_esc(p.papers.join(', '))}}</div>` : ''}}</div></div>`).join('');
-    body.innerHTML = `<div class="ifd-detail">
+    const proofSteps = t.steps || [];
+    const tv = (String(t.derived_stv || '').match(/[\\d.]+/g) || []).map(Number);
+    body.innerHTML = proofSteps.length && typeof plnStepsHtml === 'function' ? `<div class="ifd-detail">
+      <div class="ifd-card"><div class="ifd-h">How it was inferred</div>${{plnProofHtml(proofSteps, tv[0] || 0, tv[1] || 0, sel._via, t.question)}}</div>
+      <div class="ifd-card"><div class="ifd-h">Rule${{proofSteps.length > 1 ? 's' : ''}}</div>
+        ${{proofSteps.map(st => `<div style="margin-bottom:10px"><span class="ifd-kind">${{_kind({{rule: st.rule, premises: st.premises}})}}</span>
+          <div class="ifd-mono" style="margin-top:6px">${{_esc(st.rule)}}</div><div class="ifd-muted">${{_esc(st.meaning)}}</div>
+          <div class="ifd-muted">rule truth value <span class="ifd-pill">stv ${{st.rule_stv.map(x => x.toFixed(2)).join(' ')}}</span></div></div>`).join('')}}
+        ${{t.question ? `<div class="ifd-muted">proved for the question: “${{_esc(t.question)}}”</div>` : ''}}</div></div>` : `<div class="ifd-detail">
       <div class="ifd-card"><div class="ifd-h">How it was inferred</div>${{steps || '<div class="ifd-muted">no premises recorded</div>'}}
         <div class="ifd-result">⟹ <span class="ifd-ent">${{_esc(_nameOf(sel.from))}}</span><span class="ifd-rel">—[${{_esc(_words(sel._relation))}}]→</span><span class="ifd-ent">${{_esc(_nameOf(sel.to))}}</span>
           <span class="ifd-pill">${{_esc(t.derived_stv)}}</span></div></div>
@@ -1074,19 +1131,19 @@ function renderInfTable(via) {{
       return `<div class="ifd-row" onclick="focusEdge('${{e.id}}')"><span class="ifd-n">${{i + 1}}</span>
         <span><span class="ifd-ent">${{_esc(_nameOf(e.from))}}</span><span class="ifd-rel">—[${{_esc(_words(e._relation))}}]→</span><span class="ifd-ent">${{_esc(_nameOf(e.to))}}</span></span>
         <span class="ifd-kind">${{_kind(t)}}</span><span class="ifd-pill">${{_esc(t.derived_stv)}}</span></div>`; }}).join('')
-      : '<div class="ifd-muted" style="padding:10px">No inferred triples here.</div>';
+      : `<div class="ifd-muted" style="padding:10px">${{fact ? 'No inferred triple uses this fact.' : 'No inferred triples here.'}}</div>`;
   }}
   box.style.display = 'flex';
 }}
 function focusEdge(id) {{
   const e = EDGES_DATA.find(x => String(x.id) === String(id));
   if (!e) return;
-  _infSel = e.id;
+  _infSel = e.id; _factSel = null;
   renderInfTable(_infVia || (e._via === 'backward' ? 'backward' : 'forward'));
   _showEdges([e], true);
   network.selectEdges([e.id]);
 }}
-function backToList() {{ _infSel = null; renderInfTable(_infVia); _showEdges(_infEdges(_infVia), true); }}
+function backToList() {{ _infSel = null; _factSel = null; renderInfTable(_infVia); _showEdges(_infEdges(_infVia), true); }}
 
 function filterByPaper(paperId) {{
   _focusedNode = null;
@@ -1236,6 +1293,14 @@ network.on('click', function(params) {{
     }}
   }} else if (params.edges.length > 0) {{
     showEdgePanel(params.edges[0]);
+    const ce = EDGES_DATA.find(x => String(x.id) === String(params.edges[0]));
+    if (ce && document.getElementById('inf-drawer') && EDGES_DATA.some(x => x._inferred)) {{
+      // the drawer follows the graph: an inferred triple opens its proof, a stated fact lists what it was used to infer
+      if (ce._inferred) {{ _infSel = ce.id; _factSel = null; }} else {{ _factSel = ce.id; _infSel = null; }}
+      _drawerOpen = true;
+      _infVia = _infVia || (ce._via === 'backward' ? 'backward' : 'forward');
+      renderInfTable(_infVia);
+    }}
   }} else {{
     // clicking empty space restores full graph
     if (_focusedNode) {{
@@ -1371,6 +1436,42 @@ function showNodePanel(nodeId) {{
 }}
 
 // ── Click edge ──────────────────────────────────────────────────────────────
+function _channelsHtml(e) {{      // C1-C5 of a stated fact's Layer 7 score
+            const ch = e._conf_channels || {{}};
+            const channels = [
+              ['C1', 'Section weight',        ch.C1_section_weight,        0.20,
+               'Results/Tables=100% · Abstract=60% · Discussion=40% · Methods=20%'],
+              ['C2', 'Factuality',             ch.C2_factuality || ch.C2_factuality_nli, 0.30,
+               '"demonstrated"=95% · "suggests"=75% · "may"=50% · "unlikely"=20%'],
+              ['C3', 'Quantitative evidence',  ch.C3_quantitative_evidence, 0.25,
+               'p≤0.001=100% · p≤0.05=75% · fold-change/OR=70% · none=40%'],
+              ['C4', 'Direct co-sentence',     ch.C4_direct_claim,          0.15,
+               'Both entities in same sentence=90% · inferred across sentences=35%'],
+              ['C5', 'NLI entailment',         ch.C5_nli_entailment || ch.C5_llm_reliability, 0.10,
+               'Does the source sentence support the extracted relation?'],
+            ];
+            return channels.map(([id, label, val, weight, desc]) => {{
+              const v = val != null ? val : null;
+              const pct = v != null ? Math.round(v * 100) : null;
+              const wPct = Math.round(weight * 100);
+              const clr = v == null ? '#484f58' : v >= 0.75 ? '#238636' : v >= 0.5 ? '#d29922' : '#f85149';
+              const bar = v != null ? `<div style="background:#21262d;border-radius:2px;height:4px;margin-top:4px;width:100%">
+                <div style="background:${{clr}};height:4px;border-radius:2px;width:${{pct}}%"></div></div>` : '';
+              return `<div style="padding:8px 10px;background:#161b22;border-radius:6px;margin-bottom:6px">
+                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:3px">
+                  <span style="color:#58a6ff;font-weight:700;font-family:monospace">${{id}}</span>
+                  <span style="color:#c9d1d9;font-size:11px">${{label}}</span>
+                  <span style="color:${{clr}};font-weight:700;font-family:monospace;margin-left:auto;padding-left:8px">
+                    ${{pct != null ? pct + '%' : '—'}}
+                  </span>
+                  <span style="color:#484f58;font-size:10px;margin-left:6px">w=${{wPct}}%</span>
+                </div>
+                <div style="color:#484f58;font-size:10px;line-height:1.4">${{desc}}</div>
+                ${{bar}}
+              </div>`;
+            }}).join('');
+}}
+
 function showEdgePanel(edgeId) {{
   const e = edgeMap[edgeId];
   if (!e) return;
@@ -1384,11 +1485,47 @@ function showEdgePanel(edgeId) {{
   const relColor    = e.color.color;
 
   const confPct = Math.round(e._confidence * 100);
+  const proofSteps = (e._trace || {{}}).steps || [];
+  const tvOf = t => (String((t || {{}}).derived_stv || '').match(/[\\d.]+/g) || []).map(Number);
+  const isPln = typeof plnProofHtml === 'function' && (proofSteps.length > 0 || !!e._pln);   // a PLN page's edge
+  const tv = e._inferred ? tvOf(e._trace) : (e._pln ? e._pln.stv : []);
+  const tvColor = (tv[1] || 0) >= 0.75 ? '#238636' : (tv[1] || 0) >= 0.55 ? '#d29922' : '#8b949e';
+  const plnDetail = e._inferred
+    ? plnProofHtml(proofSteps, tv[0] || 0, tv[1] || 0, e._via, (e._trace || {{}}).question)
+    : (e._pln ? plnFactHtml(e._pln.stv, e._pln.note) : '') +
+      `<div style="margin-top:10px;padding:10px 12px;background:#0d1117;border-radius:8px;border:1px solid #21262d;font-size:11px">
+         <div style="color:#8b949e;font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;margin-bottom:10px">
+           Strength: the 5-channel score (Layer 7) · ${{Math.round(e._confidence * 100)}}%</div>${{_channelsHtml(e)}}
+         <div style="color:#484f58;font-size:10px;margin-top:8px">Combined via Open Targets weighted harmonic sum (Ochoa et al. NAR 2021)</div></div>`;
+  const plnBox = !isPln ? '' : `
+    <div class="field-group">
+      <div class="field-label" style="color:#8b949e;cursor:pointer;user-select:none;display:flex;align-items:center;justify-content:space-between"
+           onclick="(function(el){{ var d = el.closest('.field-group').querySelector('.conf-detail'), a = el.querySelector('.arr-txt');
+             var open = d.style.display === 'none'; d.style.display = open ? 'block' : 'none'; a.textContent = open ? '▲' : '▼'; }})(this)"
+           title="Click to see how this truth value was computed">
+        PLN Truth Value
+        <span style="font-size:10px;color:#a855f7;font-weight:600;border:1px solid #a855f744;border-radius:4px;padding:2px 8px;background:#a855f710">
+          ▶ how it’s calculated? <span class="arr-txt">${{e._inferred ? '▲' : '▼'}}</span></span>
+      </div>
+      <div class="field-value">
+        <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">
+          <span style="font-size:15px;font-weight:800;font-family:monospace;color:${{tvColor}}">(stv ${{(tv[0] || 0).toFixed(2)}} ${{(tv[1] || 0).toFixed(2)}})</span>
+          <div style="flex:1"><div style="background:#21262d;border-radius:3px;height:6px">
+            <div style="background:${{tvColor}};height:6px;border-radius:3px;width:${{Math.round((tv[0] || 0) * 100)}}%"></div></div>
+            <div style="font-size:10px;color:#484f58;margin-top:3px">strength · confidence ${{e._inferred ? '· PLN inferred' : '· stated in the papers'}}</div></div>
+        </div>
+        <div class="conf-detail" style="display:${{e._inferred ? 'block' : 'none'}}">${{plnDetail}}</div>
+      </div>
+    </div>`;
+  const chain = e._inferred && proofSteps.length
+    ? _esc(proofSteps[0].premises.map(p => p.triple.join(' ')).join(' + ')) +
+      proofSteps.map(st => '<br>⟹ <span style="color:#a855f7">' + _esc(st.rule) + '</span><br>' + _esc(st.result.join(' '))).join('')
+    : '';
 
   let html = `
     <div id="panel-title">
       <span style="color:${{relColor}};font-size:18px">⟶</span>
-      Relation
+      ${{isPln ? (e._inferred ? '🔮 PLN Inferred' : '📐 Extracted') : 'Relation'}}
       <span id="close-panel" onclick="hidePanel()">✕</span>
     </div>
 
@@ -1407,10 +1544,11 @@ function showEdgePanel(edgeId) {{
         <span style="background:${{objColor}}22;color:${{objColor}};padding:2px 6px;border-radius:4px;font-size:12px">
           ${{e._object_name}}
         </span>
+        <div style="font-size:10px;color:#6e7681;font-family:monospace;margin-top:4px">${{e._subject_id}} → ${{e._object_id}}</div>
       </div>
     </div>
-
-    <div class="field-group">
+    ${{plnBox}}
+    <div class="field-group" style="${{isPln ? 'display:none' : ''}}">
       <div class="field-label" style="color:#8b949e;cursor:pointer;user-select:none;
            display:flex;align-items:center;justify-content:space-between"
            onclick="(function(el){{
@@ -1448,41 +1586,7 @@ function showEdgePanel(edgeId) {{
           <div style="color:#8b949e;font-size:10px;font-weight:700;letter-spacing:.06em;
             text-transform:uppercase;margin-bottom:10px">How the score is computed</div>
 
-          ${{(function() {{
-            const ch = e._conf_channels || {{}};
-            const channels = [
-              ['C1', 'Section weight',        ch.C1_section_weight,        0.20,
-               'Results/Tables=100% · Abstract=60% · Discussion=40% · Methods=20%'],
-              ['C2', 'Factuality',             ch.C2_factuality || ch.C2_factuality_nli, 0.30,
-               '"demonstrated"=95% · "suggests"=75% · "may"=50% · "unlikely"=20%'],
-              ['C3', 'Quantitative evidence',  ch.C3_quantitative_evidence, 0.25,
-               'p≤0.001=100% · p≤0.05=75% · fold-change/OR=70% · none=40%'],
-              ['C4', 'Direct co-sentence',     ch.C4_direct_claim,          0.15,
-               'Both entities in same sentence=90% · inferred across sentences=35%'],
-              ['C5', 'NLI entailment',         ch.C5_nli_entailment || ch.C5_llm_reliability, 0.10,
-               'Does the source sentence support the extracted relation?'],
-            ];
-            return channels.map(([id, label, val, weight, desc]) => {{
-              const v = val != null ? val : null;
-              const pct = v != null ? Math.round(v * 100) : null;
-              const wPct = Math.round(weight * 100);
-              const clr = v == null ? '#484f58' : v >= 0.75 ? '#238636' : v >= 0.5 ? '#d29922' : '#f85149';
-              const bar = v != null ? `<div style="background:#21262d;border-radius:2px;height:4px;margin-top:4px;width:100%">
-                <div style="background:${{clr}};height:4px;border-radius:2px;width:${{pct}}%"></div></div>` : '';
-              return `<div style="padding:8px 10px;background:#161b22;border-radius:6px;margin-bottom:6px">
-                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:3px">
-                  <span style="color:#58a6ff;font-weight:700;font-family:monospace">${{id}}</span>
-                  <span style="color:#c9d1d9;font-size:11px">${{label}}</span>
-                  <span style="color:${{clr}};font-weight:700;font-family:monospace;margin-left:auto;padding-left:8px">
-                    ${{pct != null ? pct + '%' : '—'}}
-                  </span>
-                  <span style="color:#484f58;font-size:10px;margin-left:6px">w=${{wPct}}%</span>
-                </div>
-                <div style="color:#484f58;font-size:10px;line-height:1.4">${{desc}}</div>
-                ${{bar}}
-              </div>`;
-            }}).join('');
-          }})()}}
+          ${{_channelsHtml(e)}}
 
           <div style="color:#484f58;font-size:10px;margin-top:8px;padding-top:8px;border-top:1px solid #21262d">
             Combined via Open Targets weighted harmonic sum (Ochoa et al. NAR 2021)
@@ -1528,6 +1632,12 @@ function showEdgePanel(edgeId) {{
       </div>
     </div>`;
 
+  if (chain) html += `
+    <div class="field-group">
+      <div class="field-label">Derivation chain</div>
+      <div class="field-value canonical" style="color:#c084fc;line-height:1.6">${{chain}}</div>
+      <div style="color:#484f58;font-size:10px;margin-top:4px">PeTTaChainer · rules from the schema and learned from the facts</div>
+    </div>`;
   html += `
     <div class="field-group">
       <div class="field-label">Subject canonical ID</div>

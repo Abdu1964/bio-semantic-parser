@@ -30,7 +30,8 @@ def graph_meta(atom_meta: dict, derivations: dict, backward_found: dict) -> dict
     for name, found in backward_found.items():
         meta.setdefault(name, {**empty, '_via': 'backward', '_question': found['question'],
                                '_proof': {'rule': found['rule'], 'premise1': (found['premises'] + [''])[0],
-                                          'premise2': (found['premises'] + ['', ''])[1]}})
+                                          'premise2': (found['premises'] + ['', ''])[1],
+                                          'steps': found.get('steps', [])}})
     return meta
 
 
