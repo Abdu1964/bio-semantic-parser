@@ -1,0 +1,45 @@
+# Image-based stack used by CD (staging on the dev server, production on the prod server).
+# Each deploy folder keeps its own .env, config/ and data/; images come from Docker Hub.
+networks:
+  bsp-network:
+    driver: bridge
+
+services:
+  frontend:
+    image: ${BSP_REGISTRY:-rejuvebio}/bio-semantic-parser-frontend:${BSP_TAG:?BSP_TAG not set}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${BSP_PORT:?BSP_PORT not set}:80"
+    mem_limit: 512m
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - bsp-network
+
+  api:
+    image: ${BSP_REGISTRY:-rejuvebio}/bio-semantic-parser-backend:${BSP_TAG:?BSP_TAG not set}
+    restart: unless-stopped
+    expose:
+      - "8000"
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+      - ./config:/app/config
+      - ${HF_CACHE_DIR:-./hf-cache}:/root/.cache/huggingface
+    mem_limit: 16g
+    memswap_limit: 16g
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/status"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 300s
+    networks:
+      - bsp-network

@@ -1,0 +1,134 @@
+name: CD - Governance
+
+on:
+  workflow_run:
+    workflows: ["CD - Progressive Delivery"]
+    types: [completed]
+  schedule:
+    - cron: '0 8 * * 0'  # Every Sunday at 8am UTC
+  workflow_dispatch:
+
+env:
+  PROD_PORT: ${{ vars.BSP_PROD_PORT || '8020' }}
+
+jobs:
+  # JOB 1: Policy-as-code — the deploy compose file against OPA policies
+  policy-check:
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
+    - name: Install conftest
+      run: |
+        wget -q https://github.com/open-policy-agent/conftest/releases/download/v0.56.0/conftest_0.56.0_Linux_x86_64.tar.gz
+        tar xzf conftest_0.56.0_Linux_x86_64.tar.gz
+        sudo mv conftest /usr/local/bin/
+        conftest --version
+
+    - name: Run policy check on the deploy compose file
+      run: |
+        conftest test deploy/docker-compose.deploy.yml --policy deploy/policy/ --output json > policy-report.json || STATUS=$?
+        jq -r '.[] | "File: \(.filename)", "  Passed: \(.successes)", (.failures[]? | "  [DENY] \(.msg)"), (.warnings[]? | "  [WARN] \(.msg)")' policy-report.json
+        exit ${STATUS:-0}
+
+    - name: Upload policy report
+      uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: policy-report
+        path: policy-report.json
+
+  # JOB 2: SLO quality gate — latency and errors of the live production API
+  slo-quality-gate:
+    runs-on: [self-hosted, prod-runner]
+    if: |
+      github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success')
+    steps:
+    - name: Run SLO check against production
+      run: |
+        BASE_URL="http://127.0.0.1:$PROD_PORT"
+        echo "=== SLO Quality Gate — 10 requests to $BASE_URL/api/status ==="
+        TOTAL_TIME=0; FAILED=0
+        for i in {1..10}; do
+          RESPONSE=$(curl -o /dev/null -s -w "%{http_code}:%{time_total}" --max-time 5 "$BASE_URL/api/status" || echo "000:5.000")
+          CODE=${RESPONSE%%:*}; TIME=${RESPONSE##*:}
+          TOTAL_TIME=$(awk "BEGIN{print $TOTAL_TIME + $TIME}")
+          if [[ "$CODE" != "200" ]]; then FAILED=$((FAILED + 1)); echo "  Request $i: HTTP $CODE — ${TIME}s [FAIL]"
+          else echo "  Request $i: HTTP $CODE — ${TIME}s [PASS]"; fi
+        done
+        AVG_TIME=$(awk "BEGIN{printf \"%.3f\", $TOTAL_TIME / 10}")
+        echo "  Avg latency : ${AVG_TIME}s (SLO: < 2.0s)"
+        echo "  Failures    : $FAILED/10 (SLO: 0)"
+        if awk "BEGIN{exit !($AVG_TIME > 2.0)}"; then echo "[SLO BREACH] latency"; exit 1; fi
+        if [[ "$FAILED" -ge 1 ]]; then echo "[SLO BREACH] errors"; exit 1; fi
+        echo "[SUCCESS] All SLO thresholds met"
+
+  # JOB 3: Compliance report — recent pipeline runs
+  compliance-report:
+    runs-on: ubuntu-latest
+    steps:
+    - name: Fetch recent pipeline runs
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        curl -s -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+          "https://api.github.com/repos/${{ github.repository }}/actions/runs?per_page=30" > workflow_runs.json
+
+    - name: Generate compliance report
+      run: |
+        REPORT_DATE=$(date -u '+%Y-%m-%d %H:%M UTC')
+        TOTAL=$(jq '.workflow_runs | length' workflow_runs.json)
+        SUCCESS=$(jq '[.workflow_runs[] | select(.conclusion=="success")] | length' workflow_runs.json)
+        FAILED=$(jq '[.workflow_runs[] | select(.conclusion=="failure")] | length' workflow_runs.json)
+        CANCELLED=$(jq '[.workflow_runs[] | select(.conclusion=="cancelled")] | length' workflow_runs.json)
+        {
+          echo "# CI/CD Compliance Report"
+          echo "**Generated:** ${REPORT_DATE}  "
+          echo "**Repository:** ${{ github.repository }}"
+          echo
+          echo "## Pipeline runs (last 30)"
+          echo
+          echo "| Status | Count |"
+          echo "|--------|-------|"
+          echo "| Successful | ${SUCCESS} |"
+          echo "| Failed | ${FAILED} |"
+          echo "| Cancelled | ${CANCELLED} |"
+          echo "| Total | ${TOTAL} |"
+          echo
+          echo "## Recent runs"
+          echo
+          echo "| Workflow | Branch | Result | Created |"
+          echo "|----------|--------|--------|---------|"
+          jq -r '.workflow_runs[] | "| " + .name + " | " + .head_branch + " | " + (.conclusion // "in_progress") + " | " + .created_at + " |"' workflow_runs.json | head -20
+        } > compliance-report.md
+        cat compliance-report.md >> $GITHUB_STEP_SUMMARY
+
+    - name: Upload compliance report
+      uses: actions/upload-artifact@v4
+      with:
+        name: compliance-report-${{ github.run_number }}
+        path: compliance-report.md
+
+  # Notify on SLO breach
+  notify-slo-breach:
+    runs-on: ubuntu-latest
+    needs: [slo-quality-gate]
+    if: failure()
+    steps:
+    - name: Send SLO breach notification
+      uses: dawidd6/action-send-mail@v3
+      with:
+        server_address: smtp.gmail.com
+        server_port: 587
+        username: ${{ secrets.EMAIL_USERNAME }}
+        password: ${{ secrets.EMAIL_PASSWORD }}
+        subject: "SLO BREACH - Bio Semantic Parser production"
+        to: ${{ secrets.RECIEVER_EMAIL }}
+        from: GitHub Actions <${{ secrets.EMAIL_USERNAME }}>
+        body: |
+          The production API is not meeting its SLO.
+          Thresholds: avg latency < 2.0s, no failed requests.
+          Logs: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

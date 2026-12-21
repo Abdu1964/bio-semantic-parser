@@ -1,0 +1,182 @@
+name: CD - Progressive Delivery
+
+on:
+  workflow_run:
+    workflows: ["CD - Deploy Bio Semantic Parser (staging → production)"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      action:
+        description: 'Action to perform'
+        required: true
+        type: choice
+        options: [promote, rollback]
+      environment:
+        description: 'Where (rollback only)'
+        required: false
+        type: choice
+        options: [production, staging]
+        default: production
+      reason:
+        description: 'Reason for manual rollback (rollback only)'
+        required: false
+        default: 'manual-trigger'
+
+env:
+  DOCKER_HUB_ORG: rejuvebio
+  STAGING_DIR: ${{ vars.BSP_STAGING_DIR || '/home/abdum/services/bsp-staging' }}
+  STAGING_PORT: ${{ vars.BSP_STAGING_PORT || '8025' }}
+  PROD_DIR: ${{ vars.BSP_PROD_DIR || '/home/abdum/services/bio-semantic-parser' }}
+  PROD_PORT: ${{ vars.BSP_PROD_PORT || '8020' }}
+
+jobs:
+  # JOB 1: Validate the new (green) release on production, then promote its tag to stable
+  blue-green-validate:
+    runs-on: [self-hosted, prod-runner]
+    if: |
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.action == 'promote')
+    outputs:
+      image-tag: ${{ steps.set-image-tag.outputs.image-tag }}
+
+    steps:
+    - name: Read deployed tag
+      id: set-image-tag
+      run: |
+        TAG=$(cat "$PROD_DIR/.deployed_tag")
+        echo "image-tag=$TAG" >> $GITHUB_OUTPUT
+        echo "Green tag: $TAG"
+
+    - name: Verify green images are live
+      run: |
+        TAG=${{ steps.set-image-tag.outputs.image-tag }}
+        PROJECT=$(basename "$PROD_DIR")
+        for SVC in api frontend; do
+          RUNNING=$(docker inspect -f '{{.Config.Image}}' $(docker compose -p $PROJECT ps -q $SVC))
+          echo "$SVC running: $RUNNING"
+          [[ "$RUNNING" == *":$TAG" ]] || { echo "[ERROR] $SVC is not on $TAG"; exit 1; }
+        done
+        echo "[SUCCESS] Green is live"
+
+    - name: Smoke test green deployment
+      id: smoke-tests
+      run: |
+        BASE=http://127.0.0.1:$PROD_PORT
+        for P in / /api/status /api/sources; do
+          CODE=$(curl -s -o /dev/null -w "%{http_code}" --max-time 15 "$BASE$P" || echo 000)
+          [[ "$CODE" == "200" ]] && echo "[PASS] GET $P" || { echo "[FAIL] GET $P HTTP $CODE"; exit 1; }
+        done
+        curl -sf "$BASE/api/status" | grep -q '"status":"running"' && echo "[PASS] status running"
+
+        # Keyed API: a key from the server's own key file, an unknown job must give 404
+        KEY=$(head -1 "$PROD_DIR/data/api_keys.txt" 2>/dev/null || true)
+        if [[ -n "$KEY" ]]; then
+          CODE=$(curl -s -o /dev/null -w "%{http_code}" -H "X-API-Key: $KEY" "$BASE/api/v1/extract/smoke-unknown")
+          [[ "$CODE" == "404" ]] && echo "[PASS] keyed API" || { echo "[FAIL] keyed API HTTP $CODE"; exit 1; }
+        else
+          echo "[SKIP] keyed API (no data/api_keys.txt)"
+        fi
+        echo "[SUCCESS] Green deployment is healthy"
+
+    - name: Promote green to stable
+      if: steps.smoke-tests.outcome == 'success'
+      env:
+        DOCKER_HUB_USERNAME: ${{ secrets.DOCKER_HUB_USERNAME }}
+        DOCKER_HUB_TOKEN: ${{ secrets.DOCKER_HUB_TOKEN }}
+      run: |
+        # Own docker config for this job, so the server user's login is left alone
+        export DOCKER_CONFIG=$(mktemp -d)
+        echo "$DOCKER_HUB_TOKEN" | docker login -u "$DOCKER_HUB_USERNAME" --password-stdin
+        TAG=${{ steps.set-image-tag.outputs.image-tag }}
+        for REPO in backend frontend; do
+          BASE=$DOCKER_HUB_ORG/bio-semantic-parser-$REPO
+          docker buildx imagetools create -t $BASE:stable $BASE:$TAG
+          echo "[SUCCESS] $BASE:$TAG → $BASE:stable"
+        done
+        docker logout; rm -rf "$DOCKER_CONFIG"
+
+    - name: Notify manual rollback required
+      if: failure()
+      uses: dawidd6/action-send-mail@v3
+      with:
+        server_address: smtp.gmail.com
+        server_port: 587
+        username: ${{ secrets.EMAIL_USERNAME }}
+        password: ${{ secrets.EMAIL_PASSWORD }}
+        subject: "ACTION REQUIRED - Bio Semantic Parser green release failed, rollback needed"
+        to: ${{ secrets.RECIEVER_EMAIL }}
+        from: GitHub Actions <${{ secrets.EMAIL_USERNAME }}>
+        body: |
+          The new production release did not pass validation.
+          Nothing has been rolled back automatically.
+
+          Tag: ${{ steps.set-image-tag.outputs.image-tag }}
+
+          To roll back: ${{ github.server_url }}/${{ github.repository }}/actions/workflows/cd-progressive-delivery.yml
+          Run workflow → action = rollback, environment = production, reason = what failed.
+
+          Logs: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+  # JOB 2: Manual rollback, production (prod server)
+  rollback-production:
+    runs-on: [self-hosted, prod-runner]
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.action == 'rollback' && github.event.inputs.environment == 'production'
+    steps:
+    - name: Checkout current repository
+      uses: actions/checkout@v4
+    - name: Rollback production
+      run: |
+        echo "Rollback by ${{ github.actor }}: ${{ github.event.inputs.reason }}"
+        bash deploy/rollback.sh "$PROD_DIR" "$PROD_PORT"
+
+  # JOB 3: Manual rollback, staging (dev server)
+  rollback-staging:
+    runs-on: [self-hosted, dev-runner]
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.action == 'rollback' && github.event.inputs.environment == 'staging'
+    steps:
+    - name: Checkout current repository
+      uses: actions/checkout@v4
+    - name: Rollback staging
+      run: |
+        echo "Rollback by ${{ github.actor }}: ${{ github.event.inputs.reason }}"
+        bash deploy/rollback.sh "$STAGING_DIR" "$STAGING_PORT"
+
+  # Notifications
+  notify-success:
+    runs-on: ubuntu-latest
+    needs: [blue-green-validate]
+    if: needs.blue-green-validate.result == 'success'
+    steps:
+    - name: Send success notification
+      uses: dawidd6/action-send-mail@v3
+      with:
+        server_address: smtp.gmail.com
+        server_port: 587
+        username: ${{ secrets.EMAIL_USERNAME }}
+        password: ${{ secrets.EMAIL_PASSWORD }}
+        subject: "CD Blue-Green SUCCESS - Bio Semantic Parser promoted to stable"
+        to: ${{ secrets.RECIEVER_EMAIL }}
+        from: GitHub Actions <${{ secrets.EMAIL_USERNAME }}>
+        body: |
+          Green release passed image verification and smoke tests.
+          Promoted: ${{ needs.blue-green-validate.outputs.image-tag }} → stable
+          Workflow: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+  notify-failure:
+    runs-on: ubuntu-latest
+    needs: [blue-green-validate, rollback-production, rollback-staging]
+    if: failure()
+    steps:
+    - name: Send failure notification
+      uses: dawidd6/action-send-mail@v3
+      with:
+        server_address: smtp.gmail.com
+        server_port: 587
+        username: ${{ secrets.EMAIL_USERNAME }}
+        password: ${{ secrets.EMAIL_PASSWORD }}
+        subject: "CD Progressive Delivery FAILED - Bio Semantic Parser"
+        to: ${{ secrets.RECIEVER_EMAIL }}
+        from: GitHub Actions <${{ secrets.EMAIL_USERNAME }}>
+        body: |
+          Validation or rollback failed. No automatic rollback has occurred.
+          Logs: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

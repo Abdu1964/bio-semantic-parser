@@ -1,0 +1,134 @@
+name: CD - Deploy Bio Semantic Parser (staging → production)
+
+on:
+  repository_dispatch:
+    types: [deploy-staging]
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: 'Image tag to deploy (e.g. staging-1a2b3c4)'
+        required: true
+
+env:
+  DOCKER_HUB_ORG: rejuvebio
+  IMAGE_TAG: ${{ github.event.client_payload.image_tag || github.event.inputs.image_tag }}
+  # Deploy folders and UI ports; override with repository variables
+  STAGING_DIR: ${{ vars.BSP_STAGING_DIR || '/home/abdum/services/bsp-staging' }}
+  STAGING_PORT: ${{ vars.BSP_STAGING_PORT || '8025' }}
+  PROD_DIR: ${{ vars.BSP_PROD_DIR || '/home/abdum/services/bio-semantic-parser' }}
+  PROD_PORT: ${{ vars.BSP_PROD_PORT || '8020' }}
+
+concurrency:
+  group: cd-bsp
+  cancel-in-progress: false
+
+jobs:
+  deploy-dev:
+    runs-on: [self-hosted, dev-runner]
+    steps:
+      - name: Debug workflow info
+        run: |
+          echo "Event: ${{ github.event_name }} ${{ github.event.action }}"
+          echo "Image tag: $IMAGE_TAG"
+          echo "Triggered by: ${{ github.actor }}"
+          [[ -n "$IMAGE_TAG" ]] || { echo "[ERROR] no image tag"; exit 1; }
+
+      - name: Checkout current repository
+        uses: actions/checkout@v4
+
+      - name: Deploy to staging
+        run: bash deploy/deploy.sh "$STAGING_DIR" "$STAGING_PORT" "$IMAGE_TAG"
+
+      - name: Smoke test staging
+        run: |
+          BASE=http://127.0.0.1:$STAGING_PORT
+          for P in / /api/status /api/sources; do
+            CODE=$(curl -s -o /dev/null -w "%{http_code}" "$BASE$P" || echo 000)
+            [[ "$CODE" == "200" ]] && echo "[PASS] $P" || { echo "[FAIL] $P HTTP $CODE"; exit 1; }
+          done
+
+      - name: Send success email
+        if: success()
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: smtp.gmail.com
+          server_port: 587
+          username: ${{ secrets.EMAIL_USERNAME }}
+          password: ${{ secrets.EMAIL_PASSWORD }}
+          subject: "CD SUCCESS - Bio Semantic Parser deployed to staging"
+          to: ${{ secrets.RECIEVER_EMAIL }}
+          from: GitHub Actions <${{ secrets.EMAIL_USERNAME }}>
+          body: |
+            Bio Semantic Parser deployed to staging.
+            Repository: ${{ github.repository }}
+            Triggered by: ${{ github.actor }}
+            Images: ${{ env.DOCKER_HUB_ORG }}/bio-semantic-parser-{backend,frontend}:${{ env.IMAGE_TAG }}
+            Approve the deploy-production job in this run to promote:
+            ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+      - name: Send failure email
+        if: failure()
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: smtp.gmail.com
+          server_port: 587
+          username: ${{ secrets.EMAIL_USERNAME }}
+          password: ${{ secrets.EMAIL_PASSWORD }}
+          subject: "CD FAILED - Bio Semantic Parser staging deploy"
+          to: ${{ secrets.RECIEVER_EMAIL }}
+          from: GitHub Actions <${{ secrets.EMAIL_USERNAME }}>
+          body: |
+            Staging deployment failed.
+            Repository: ${{ github.repository }}
+            Image tag: ${{ env.IMAGE_TAG }}
+            Logs: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+  deploy-production:
+    needs: deploy-dev
+    environment: production
+    runs-on: [self-hosted, prod-runner]
+    steps:
+      - name: Debug workflow info
+        run: |
+          echo "Image tag: $IMAGE_TAG"
+          echo "Approved; triggered by: ${{ github.actor }}"
+
+      - name: Checkout current repository
+        uses: actions/checkout@v4
+
+      - name: Deploy to production
+        run: bash deploy/deploy.sh "$PROD_DIR" "$PROD_PORT" "$IMAGE_TAG"
+
+      - name: Send success email
+        if: success()
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: smtp.gmail.com
+          server_port: 587
+          username: ${{ secrets.EMAIL_USERNAME }}
+          password: ${{ secrets.EMAIL_PASSWORD }}
+          subject: "CD SUCCESS - Bio Semantic Parser deployed to production"
+          to: ${{ secrets.RECIEVER_EMAIL }}
+          from: GitHub Actions <${{ secrets.EMAIL_USERNAME }}>
+          body: |
+            Bio Semantic Parser deployed to production.
+            Repository: ${{ github.repository }}
+            Triggered by: ${{ github.actor }}
+            Images: ${{ env.DOCKER_HUB_ORG }}/bio-semantic-parser-{backend,frontend}:${{ env.IMAGE_TAG }}
+
+      - name: Send failure email
+        if: failure()
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: smtp.gmail.com
+          server_port: 587
+          username: ${{ secrets.EMAIL_USERNAME }}
+          password: ${{ secrets.EMAIL_PASSWORD }}
+          subject: "CD FAILED - Bio Semantic Parser production deploy"
+          to: ${{ secrets.RECIEVER_EMAIL }}
+          from: GitHub Actions <${{ secrets.EMAIL_USERNAME }}>
+          body: |
+            Production deployment failed.
+            Repository: ${{ github.repository }}
+            Image tag: ${{ env.IMAGE_TAG }}
+            Logs: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
