@@ -57,6 +57,34 @@ def fit_relation_targets(records: list) -> tuple:
             discarded += 1
     return moved, discarded
 
+def _one_entity(a: str, a_id: str, b: str, b_id: str) -> bool:
+    """Two different names for one entity: the same ontology ID, or one is the other's abbreviation
+    (Schwartz & Hearst: 'RTD-1' ↔ 'rhesus theta-defensin-1'). The same name twice is not this case:
+    'TP53 regulates TP53' is self-regulation."""
+    import re
+    from src.postextraction.entity_normalization import _long_form
+    from src.postextraction.fact_alignment import _resolved
+    key = lambda s: re.sub(r"[^a-z0-9]", "", s.lower())
+    if not a or not b or key(a) == key(b):
+        return False
+    if _resolved(a_id) and a_id == b_id:
+        return True
+    short, long = sorted((a.strip(), b.strip()), key=len)
+    found = _long_form(short, long)
+    if not found or key(found) != key(long):
+        return False
+    head = long.rsplit(maxsplit=1)[0] if " " in long else ""
+    return not (head and _long_form(short, head))      # 'IL6' fits 'interleukin 6' alone: not 'interleukin 6 receptor'
+
+
+def drop_self_relations(records: list) -> tuple:
+    """Drop facts whose two sides are one entity under two names ('RTD-1 part_of rhesus theta-defensin-1'):
+    they state nothing. Returns (kept records, number dropped)."""
+    kept = [r for r in records if not _one_entity(str(r.get("subject_name") or ""), str(r.get("subject_id") or ""),
+                                                  str(r.get("object_name") or ""), str(r.get("object_id") or ""))]
+    return kept, len(records) - len(kept)
+
+
 def _biolink_kind(*classes: str) -> set:
     """Entity types whose Biolink class descends from any of these Biolink classes."""
     from src.schema.biolink_generated import ANCESTORS, ENTITY_CLASS
@@ -387,6 +415,9 @@ def process(
     if step_cb: step_cb(1, "Entity Normalization", "aligning near-duplicate concepts")
     log("  Concept alignment — merging same-concept entities across mentions")
     records = concept_alignment.align_concepts(records)
+    records, _n_self = drop_self_relations(records)
+    if _n_self:
+        log(f"  → {_n_self} fact(s) dropped: both sides are one entity under two names")
     log("  KG alignment — reusing existing nodes for the same concepts")
     records = atomspace_alignment.align_with_kg(records)
     log("  Fact alignment — one edge per claim")
