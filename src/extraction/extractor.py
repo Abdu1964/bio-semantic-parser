@@ -46,11 +46,11 @@ def _get_system_prompt(chunk: dict = None) -> str:
         _CACHED_SYSTEM_PROMPT[hidden] = _system_prompt(hidden)
     return _CACHED_SYSTEM_PROMPT[hidden]
 
-def _client() -> OpenAI:
+def _client(url: str = "") -> OpenAI:
     # Fresh client per call — keepalive disabled to prevent silent stale-connection hangs.
     return OpenAI(
         api_key    = _API_KEY,
-        base_url   = _BASE_URL,
+        base_url   = url or _BASE_URL,
         http_client = httpx.Client(
             limits  = httpx.Limits(
                 max_keepalive_connections = 0,
@@ -326,10 +326,10 @@ _CONTEXT_ERROR = re.compile(r"maximum context length is (\d+).*?(?:prompt contai
 _MIN_ANSWER = 1024             # less room than this: the chunk is read in smaller parts instead
 
 
-def _completion(messages: list):
+def _completion(messages: list, url: str = ""):
     """Chat completion with _OUT_RESERVE tokens for the answer, or what the context window leaves after the prompt."""
     def create(max_tokens):
-        return _client().chat.completions.create(model=_MODEL, messages=messages, temperature=_TEMPERATURE,
+        return _client(url).chat.completions.create(model=_MODEL, messages=messages, temperature=_TEMPERATURE,
                                                  max_tokens=max_tokens, response_format={"type": "json_object"})
     max_tokens = _OUT_RESERVE
     while True:
@@ -456,8 +456,8 @@ def _second_pass(user: str, name: str, chunk: dict = None) -> list:
     messages = [{"role": "system", "content": _get_system_prompt(chunk)}, {"role": "user", "content": user}]
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     try:
-        with llm_slot():
-            response = pool.submit(_completion, messages).result(timeout=_WALL_TIMEOUT)
+        with llm_slot() as url:
+            response = pool.submit(_completion, messages, url).result(timeout=_WALL_TIMEOUT)
         raw = response.choices[0].message.content or ""
         try:
             return _valid_relations(_parse_json(raw).get("relations", []))
@@ -689,8 +689,8 @@ def _extract_main(chunk: dict, _depth: int = 0) -> ExtractionResult:
             # server sends TCP keepalive bytes (unlike httpx read timeout).
             _pool   = concurrent.futures.ThreadPoolExecutor(max_workers=1)
             try:
-                with llm_slot():                       # shared with the negation pass and figure reads
-                    response = _pool.submit(_completion, list(messages)).result(timeout=_WALL_TIMEOUT)
+                with llm_slot() as url:                # shared with the negation pass and figure reads
+                    response = _pool.submit(_completion, list(messages), url).result(timeout=_WALL_TIMEOUT)
                 last_raw = response.choices[0].message.content or ""
             except concurrent.futures.TimeoutError:
                 _pool.shutdown(wait=False)

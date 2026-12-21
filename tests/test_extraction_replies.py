@@ -29,7 +29,7 @@ def fake_llm(monkeypatch):
             sent.append(text)
             return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=answer(text)))])
         monkeypatch.setattr(extractor, "_client",
-                            lambda: SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create))))
+                            lambda *a: SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create))))
         monkeypatch.setattr(extractor.httpx, "get", lambda *a, **k: None)
         monkeypatch.setattr(extractor, "_log_rejected", lambda *a, **k: None)
         return sent
