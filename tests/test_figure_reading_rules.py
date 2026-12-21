@@ -11,6 +11,17 @@ def test_source_brackets_are_dropped_when_the_figure_labels_that_way():
     assert _clean_name("CD8 T cell (CD8+)", tagged=False) == "CD8 T cell (CD8+)"       # no convention: kept
 
 
+def test_source_convention_found_in_the_names_when_ocr_has_none():
+    names = "Inflammatory response (DisGeNET)\nTNF-signaling (KEGG)\nIL-17 pathway (WikiPathways)"
+    assert not _tags_label_convention("")
+    assert _tags_label_convention(names)
+
+
+def test_brackets_that_tell_names_apart_are_kept():
+    names = "Cancer (Ovarian)\nCancer (Breast)\nCancer (Lung)"
+    assert not _tags_label_convention(names)
+
+
 def test_a_time_point_moves_from_the_name_to_the_condition():
     r = _time_out_of_name({"subject_name": "5 days RTD-1", "object_name": "TNF", "condition": ""})
     assert r["subject_name"] == "RTD-1" and r["condition"] == "5 days"
