@@ -856,13 +856,15 @@ _TRAILING_QUALIFIER = re.compile(r"^(.*\S)\s*\([^()]+\)$")
 _LEADING_AMOUNT = re.compile(r"^\d+(?:\.\d+)?\s*-?\s*(?:days?|d|h|hrs?|hours?|min|minutes?|weeks?|wks?|months?|years?|"
                              r"mg|[µu]g|ng|mM|[µu]M|nM)\b\s*(?:of\s+)?(.+)$", re.I)
 _LEADING_WORDS = re.compile(r"^[a-z][a-z/ -]*\s+([A-Z0-9][A-Za-z0-9-]*)$")          # 'upstream regulators TNF'
+_LEADING_ROLE = re.compile(r"^(?:[A-Za-z][\w-]*[\s/]+){1,3}([A-Za-z][A-Za-z0-9-]*\d[A-Za-z0-9-]*)$")  # 'TF ZFHX3'
 _CLUSTER = re.compile(r"^(.*\D)\s+\d+[a-z]?\s*(?:\(([^()]+)\))?$")                 # 'T Lymphocyte 1 (CD8+)'
 
 
 def _stripped_names(text: str) -> list:
-    """Name without a leading amount or time, a leading description, or a cluster number."""
+    """Name without a leading amount or time, a leading description or role word before a symbol
+    ('TF ZFHX3' → 'ZFHX3'), or a cluster number. Each is only a retry: kept when it gets a real ID."""
     t, out = text.strip(), []
-    for rx in (_LEADING_AMOUNT, _LEADING_WORDS):
+    for rx in (_LEADING_AMOUNT, _LEADING_WORDS, _LEADING_ROLE):
         m = rx.match(t)
         if m:
             out.append(m.group(1).strip())
@@ -2775,12 +2777,17 @@ def normalize_batch(records: list, chunk: dict) -> list:
 
 def normalize_record(record: dict, annotated_chunk: dict) -> dict:
     """Normalize subject and object entities in one extraction record; adds *_id and *_id_source fields."""
-    subject_name = strip_citation(record.get("subject_name", ""))
+    from src.postextraction.name_trim import clean_name
+    chunk_text   = record.get("_chunk_text", "")
+    spans = {}
+    for side in ("subject", "object"):                  # the entity's name, without extra words of its span
+        raw = strip_citation(record.get(f"{side}_name", ""))
+        name = clean_name(raw, _extract_context_sentence(chunk_text, raw))
+        spans[side] = (name, raw if name != raw else record.get(f"{side}_span", ""))
+    subject_name, object_name = spans["subject"][0], spans["object"][0]
     subject_type = record.get("subject_type", "OTHER")
-    object_name  = strip_citation(record.get("object_name",  ""))
     object_type  = record.get("object_type",  "OTHER")
     species      = record.get("species", "")
-    chunk_text   = record.get("_chunk_text", "")
     if _local_taxon(normalize_species(species) or "-") and not _organism_named(normalize_species(species), chunk_text):
         species = ""                                                  # organism not named in the text
     if not _local_taxon(normalize_species(species) or "-"):          # no organism stated for this fact
@@ -2845,6 +2852,7 @@ def normalize_record(record: dict, annotated_chunk: dict) -> dict:
 
     return {
         **record,
+        **{f"{s}_span": spans[s][1] for s in spans if spans[s][1]},
         "subject_name":       subject_name,
         "object_name":        object_name,
         "species":            normalize_species(species),
