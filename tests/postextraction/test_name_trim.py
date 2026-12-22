@@ -24,7 +24,6 @@ def test_symbols_at_the_ends_go():
 
 @pytest.mark.parametrize("span,name", [
     ("gene a is", "gene"),
-    ("reversibly inhibiting TACE/ ADAM17", "TACE/ ADAM17"),
     ("the IL-6", "IL-6"),
     ("TNF-α levels were", "TNF-α levels"),
     ("HDL cholesterol in", "HDL cholesterol"),
@@ -34,11 +33,22 @@ def test_extra_words_removed(span, name):
     assert N.clean_name(span) == name
 
 
-@pytest.mark.parametrize("name", ["activated T cells", "TNF signaling pathway", "DNA binding", "vitamin A",
+@pytest.mark.parametrize("name", ["amyotrophic lateral sclerosis", "accelerated aging", "gut microbial diversity",
+                                  "T Lymphocyte 2 (CD4+)", "glycoprotein NMB (GPNMB)", "activated T cells", "TNF signaling pathway", "DNA binding", "vitamin A",
                                   "IL6 receptor", "ERK1/2", "type 2 diabetes", "protein kinase C"])
 def test_real_names_kept(name):
     _model_or_skip()
     assert N.clean_name(name) == name
+
+
+def test_verb_shaped_names_go_to_the_llm(monkeypatch):
+    _model_or_skip()
+    monkeypatch.setattr(N, "_LLM", True)
+    monkeypatch.setattr("src.llm_client.call_llm", lambda *a, **k: '{"name": "TACE/ ADAM17"}')
+    assert N.clean_name("reversibly inhibiting TACE/ ADAM17") == "TACE/ ADAM17"
+    N._clean.cache_clear()
+    monkeypatch.setattr(N, "_LLM", False)                                    # no LLM: left as it is
+    assert N.clean_name("reversibly inhibiting TACE/ ADAM17") == "reversibly inhibiting TACE/ ADAM17"
 
 
 def test_llm_answer_must_come_from_the_span(monkeypatch):
@@ -61,3 +71,12 @@ def test_noun_with_qualifier_clause_is_kept(monkeypatch):
 def test_off_switch(monkeypatch):
     monkeypatch.setattr(N, "ENABLED", False)
     assert N.clean_name("gene a is") == "gene a is"
+
+
+def test_mistagged_noun_and_closing_quote_kept():
+    _model_or_skip()
+    assert N.clean_name("urolithin A") == "urolithin A"
+    assert N.clean_name("transcripts of “longevity genes”") == "transcripts of “longevity genes”"
+    assert N.clean_name("schizophrenia,") == "schizophrenia"
+    assert N.clean_name("Clostridioides difﬁcile") == "Clostridioides difﬁcile"
+    assert N.clean_name("KRAS Signaling Up") == "KRAS Signaling Up"
