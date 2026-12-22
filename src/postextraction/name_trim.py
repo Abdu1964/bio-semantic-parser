@@ -1,8 +1,9 @@
 """An entity's name without the extra words of its text span ('gene a is' → 'gene'; 'reversibly inhibiting
 TACE/ ADAM17' → 'TACE/ ADAM17'; 'CLEC7A ≥' → 'CLEC7A'), before ID lookup and node naming.
-1. symbols at the ends; 2. grammar (spaCy parse): a verb that heads the span gives way to its object, and
-function words at the ends go; 3. only if what is left is still headed by a verb (not a noun phrase): the LLM picks the name,
-which must be words of the span; 'neurons that express GAD67' is a noun phrase and is kept. Tokens with capitals or digits (symbols, 'vitamin A') are never removed."""
+1. symbols at the ends; 2. grammar (spaCy): articles, prepositions, 'is/was' and the like at the ends go;
+brackets and tokens with capitals or digits stay; 3. when the parse is headed by a verb ('reversibly inhibiting
+TACE/ ADAM17', but also names spaCy misreads, like 'accelerated aging'), the LLM decides by meaning: the name
+unchanged, or the entity's words from the span. Without the LLM such names are left as they are. Tokens with capitals or digits (symbols, 'vitamin A') are never removed."""
 import functools
 import logging
 import os
@@ -18,7 +19,6 @@ _EDGE_SYMBOLS = re.compile(r"^[^\w(\[α-ωΑ-Ω]+|[^\w)\]+%'′α-ωΑ-Ω]+$")
 _LEAD_DROP = {"DET", "PRON", "ADP", "CCONJ", "SCONJ", "PART", "PUNCT", "AUX", "INTJ"}
 _TRAIL_DROP = _LEAD_DROP | {"ADV"}
 _CLAUSE_POS = {"VERB", "AUX"}
-_OBJECT_DEPS = ("dobj", "obj", "attr", "oprd", "nsubjpass", "nsubj")
 
 
 def _nlp():
@@ -42,21 +42,40 @@ def _protected(tok) -> bool:
     return any(c.isdigit() for c in t) or any(c.isupper() for c in t[1:]) or (len(t) == 1 and t.isupper())
 
 
+_PAIRS = {")": "(", "]": "[", "}": "{", "”": "“", "’": "‘", "»": "«", '"': '"'}
+
+
+def _closes(t: str, before: str) -> bool:
+    """A closing bracket or quote whose opener is earlier in the name."""
+    return t in _PAIRS and _PAIRS[t] in before
+
+
+def _keep(tok) -> bool:
+    """Never trimmed: symbol-like tokens, capitalised words after the first ('KRAS Signaling Up'),
+    brackets, a quote closing one opened in the name."""
+    return (_protected(tok) or (tok.i > 0 and tok.text[:1].isupper()) or tok.text in "()[]{}"
+            or _closes(tok.text, tok.doc.text[:tok.idx]))
+
+
+def _drop(tok, pos) -> bool:
+    """A function word at an edge: also a stop word or punctuation, so a mistagged noun stays."""
+    return tok.pos_ in pos and (tok.is_stop or tok.is_punct) and not _keep(tok)
+
+
 def _strip_symbols(name: str) -> str:
-    return _EDGE_SYMBOLS.sub("", name).strip() or name.strip()
+    out = _EDGE_SYMBOLS.sub("", name).strip() or name.strip()
+    rest = name.strip()[len(out):] if name.strip().startswith(out) else ""
+    if rest[:1] and _closes(rest[0], out):              # 'of “longevity genes”' keeps its ”
+        out += rest[0]
+    return out
 
 
 def _grammar(doc):
     """(tokens kept, still a clause) — the object of a heading verb, without function words at the ends."""
     toks = list(doc)
-    root = next((t for t in toks if t.head == t), None)
-    if root is not None and root.pos_ in _CLAUSE_POS and not _protected(root):
-        child = next((c for d in _OBJECT_DEPS for c in root.children if c.dep_ == d), None)
-        if child is not None:
-            toks = toks[child.left_edge.i: child.right_edge.i + 1]
-    while toks and toks[0].pos_ in _LEAD_DROP and not _protected(toks[0]):
+    while toks and _drop(toks[0], _LEAD_DROP):
         toks = toks[1:]
-    while toks and toks[-1].pos_ in _TRAIL_DROP and not _protected(toks[-1]):
+    while toks and _drop(toks[-1], _TRAIL_DROP):
         toks = toks[:-1]
     ids = {t.i for t in toks}
     heads = [t for t in toks if t.head.i not in ids or t.head == t]          # the head of what is left
@@ -72,11 +91,12 @@ def _llm_pick(span: str, sentence: str) -> str:
     """The entity's name as words copied from the span, or '' (never a new name)."""
     from src.llm_client import call_llm, parse_json
     prompt = (
-        "A biomedical entity was extracted with extra words around it.\n"
+        "A biomedical entity name was extracted from a text span; the span may carry extra words.\n"
         f"Span: {span}\nSentence: {sentence[:600]}\n\n"
-        "Return the noun phrase the span names, copied exactly from the span, with its qualifiers "
-        "(the gene, protein, chemical, cell, disease, process...). Drop only the verbs, articles and "
-        "clause words around it.\n"
+        "If the span is already the entity's name (e.g. 'amyotrophic lateral sclerosis', 'accelerated aging'), "
+        "return it unchanged. Otherwise return the noun phrase the span names, copied exactly from the span, "
+        "with its qualifiers (the gene, protein, chemical, cell, disease, process...); drop only verbs, "
+        "adverbs and clause words around it (e.g. 'reversibly inhibiting TACE/ ADAM17' -> 'TACE/ ADAM17').\n"
         'Return JSON: {"name": "<name>"}')
     try:
         data = parse_json(call_llm([{"role": "user", "content": prompt}], temperature=0.0, max_tokens=40))
@@ -84,7 +104,7 @@ def _llm_pick(span: str, sentence: str) -> str:
     except Exception as e:
         logger.warning("name_trim LLM failed for %r: %s", span, e)
         return ""
-    return out if out and out.lower() in span.lower() and len(out) < len(span) else ""
+    return out if out and out.lower() in span.lower() else ""
 
 
 @functools.lru_cache(maxsize=8192)
