@@ -65,13 +65,15 @@ def test_subject_index_and_blank_pages_removed():
 
 
 def test_dash_glyph_repaired_only_in_affected_documents():
-    affected = ("HutchinsoneGilford progeria (pp. 206e217); see 233e237, 12e14, 100e120 and 7e9. "
+    affected = ("HutchinsoneGilford progeria (pp. 206e217); see 233e237, 12e14, 45e52," + PAGE_BREAK + " 100e120 and 7e9. "
                 "LeBlanc and McKenzie are unchanged.")
     c = TextCleaner()
     out = c._repair_dash_glyphs(affected)
-    assert "Hutchinson–Gilford" in out and "206–217" in out and "LeBlanc" in out
+    assert "Hutchinson–Gilford" in out and "206–217" in out and "LeBlanc" in out and "7e9" in out
     assert c.dashes_repaired == 6
     assert TextCleaner()._repair_dash_glyphs("HutchinsoneGilford, 2e5") == "HutchinsoneGilford, 2e5"
+    not_pdf = affected.replace(PAGE_BREAK, " ")                            # HTML/XML text: no glyph defect
+    assert TextCleaner()._repair_dash_glyphs(not_pdf) == not_pdf
 
 
 def test_reference_removal_stops_at_the_next_section():

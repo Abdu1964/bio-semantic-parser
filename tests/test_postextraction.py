@@ -93,8 +93,9 @@ def test_flag_non_biomedical_entities(dummy_extraction_pairs):
          patch("src.postextraction.two_pass_resolution.resolve", side_effect=lambda rs, t: rs), \
          patch("src.postextraction.semantic_validation.validate_batch", side_effect=lambda b: [{**r, "validation_verdict": "VALID"} for r, _ in b]), \
          patch("src.postextraction.atomspace_alignment.align", side_effect=lambda rs: rs), \
-         patch("src.postextraction.confidence_scorer.explain", return_value={"final_score": 0.8, "channels": {}}):
-        
+         patch("src.postextraction.confidence_scorer.explain", return_value={"final_score": 0.8, "channels": {}}), \
+         patch("src.postextraction.auto_resolver._resolve_entity_id", return_value=None):
+
         # Make normalize_record return NO IDs
         mock_norm.side_effect = lambda r, c: {**r, "subject_id": "TEXT:123", "object_id": "TEXT:456"}
         
