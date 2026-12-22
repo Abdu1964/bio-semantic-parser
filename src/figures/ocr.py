@@ -1,4 +1,5 @@
 """OCR for scanned PDF pages (Tesseract through PyMuPDF)."""
+# this module provides OCR functionality for scanned PDF pages using Tesseract through PyMuPDF
 import logging
 import os
 import threading

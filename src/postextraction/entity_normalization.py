@@ -9,6 +9,7 @@ import requests
 from typing import Optional
 from urllib.parse import quote
 
+from src.postextraction.lookup_cache import PersistentCache
 from src.postextraction.name_matching import match_quality, normalize_term, spell_greek, term_key, tokens, EXACT, NONE
 from src.sentences import split_sentences
 from src.llm_client import cached_create
@@ -109,7 +110,7 @@ _NCBI_BASE = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
 _OLS_BASE  = "https://www.ebi.ac.uk/ols4/api"
 
 # OLS4 in-process cache — avoids redundant API calls for repeated terms.
-_ols4_cache: dict = {}
+_ols4_cache = PersistentCache("ols4_cache")
 
 
 # Short abbreviations (≤2 words) that fail OLS4 lookup are expanded via LLM using the evidence sentence, then retried.
@@ -916,7 +917,7 @@ _OLS4_IRI_TEMPLATE: dict = {
     "pw":        "http://purl.obolibrary.org/obo/PW_{bare}",
 }
 
-_external_id_label_cache: dict = {}
+_external_id_label_cache = PersistentCache("external_id_label_cache")
 
 
 def _external_id_label(canonical_id: str, timeout: int = _TIMEOUT) -> str:
@@ -980,7 +981,7 @@ def _ols4_search(text: str, ontologies: list, timeout: int = _TIMEOUT) -> Option
     return result
 
 
-_candidates_cache: dict = {}
+_candidates_cache = PersistentCache("candidates_cache")
 _pick_cache: dict = {}
 
 
@@ -1162,8 +1163,8 @@ def _ols4_search_uncached(text: str, ontologies: list, timeout: int = _TIMEOUT) 
 
 # ── NCBI eSearch: genes, variants, taxonomy ──────────────────────────────────
 
-_ensembl_label_cache: dict = {}
-_ensembl_search_cache: dict = {}
+_ensembl_label_cache = PersistentCache("ensembl_label_cache")
+_ensembl_search_cache = PersistentCache("ensembl_search_cache")
 
 
 _GENE_SUFFIX_STRIP = re.compile(
@@ -1439,7 +1440,7 @@ def _ncbi_gene_summary(gene_id: str, timeout: int = _TIMEOUT) -> tuple:
     return ("", "")
 
 
-_ncbi_to_ensembl_cache: dict = {}
+_ncbi_to_ensembl_cache = PersistentCache("ncbi_to_ensembl_cache")
 
 
 def _ncbi_gene_to_ensembl(ncbi_gene_id: str, timeout: int = _TIMEOUT) -> str:
@@ -1553,7 +1554,7 @@ def _uniprot_search(text: str, species: str = "Homo sapiens", timeout: int = _TI
     return None
 
 
-_rxnorm_name_cache: dict = {}
+_rxnorm_name_cache = PersistentCache("rxnorm_name_cache")
 
 
 def _rxnorm_name(rxcui: str, timeout: int = _TIMEOUT) -> str:
@@ -1611,7 +1612,7 @@ def _hmdb_search(_text: str, _timeout: int = _TIMEOUT) -> Optional[str]:
     return None
 
 
-_taxon_search_cache: dict = {}
+_taxon_search_cache = PersistentCache("taxon_search_cache")
 _ABBREV_BINOMIAL_RE = re.compile(r"^([A-Z])\.\s*([a-z][a-z-]+)$")
 
 
@@ -2540,7 +2541,7 @@ _PUBTATOR_TYPE: dict = {
 
 # MeSH tree prefixes for dietary/food headings — corrects SMALL_MOLECULE misclassifications.
 _MESH_FOOD_TREE_PREFIXES = ("G07.203.650", "E02.642", "J02")
-_mesh_tree_cache: dict = {}
+_mesh_tree_cache = PersistentCache("mesh_tree_cache")
 
 
 def _mesh_tree_numbers(mesh_id: str, timeout: int = _TIMEOUT) -> list:
@@ -2610,7 +2611,7 @@ _NAMESPACE_COMPATIBLE = {
     "PHENOTYPE": _DISEASE_LIKE_TYPES,
 }
 _POPULATION_WORDS = re.compile(r"\b(population|strain|stock|cohort)s?\b", re.I)
-_ols_term_cache: dict = {}
+_ols_term_cache = PersistentCache("ols_term_cache")
 
 
 def _ols_term_info(canonical_id: str, timeout: int = _TIMEOUT) -> tuple:

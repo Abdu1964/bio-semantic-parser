@@ -1,4 +1,6 @@
 """Ground figure relations in the figure's own text: OCR it, and keep only names it really contains."""
+# this module flow is OCR the figure image at multiple zoom levels,
+#  extract tokens, and check if names are grounded in the OCR text
 import logging
 import os
 import re

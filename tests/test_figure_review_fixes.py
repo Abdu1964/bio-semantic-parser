@@ -3,8 +3,8 @@ import json
 
 import pytest
 
-from src.figures import extract
-from src.figures.jats_figures import extract_jats_figures
+from src.figures.extract import extract
+from src.figures.extract.jats_figures import extract_jats_figures
 from src.figures.vision import reader
 
 
@@ -17,7 +17,7 @@ def test_figure_dir_rejects_dot_ids(tmp_path, monkeypatch):
 
 
 def test_empty_figure_list_replaces_old_index(tmp_path):
-    from src.figures.figure import Figure
+    from src.figures.extract.figure import Figure
     out = tmp_path / "doc"
     extract.save_figures([Figure(fig_id="f1", label="Figure 1", caption="old", source="pdf", image=b"x", ext="png")], out)
     extract.save_figures([], out)

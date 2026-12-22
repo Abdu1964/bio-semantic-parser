@@ -3,7 +3,7 @@ import posixpath
 import xml.etree.ElementTree as ET
 
 from src.fetcher.archive import FIGURE_EXT
-from src.figures.figure import Figure
+from src.figures.extract.figure import Figure
 
 
 def _text(el) -> str:
