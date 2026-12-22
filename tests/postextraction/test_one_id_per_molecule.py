@@ -86,7 +86,9 @@ def test_kind_conflicts():
     assert not E._kind_conflict("MACROMOLECULAR_COMPLEX", "GO:0071159")
 
 
-def test_fact_organism_from_its_sentences():
+def test_fact_organism_from_its_sentences(monkeypatch):
+    from src import ensembl_local
+    monkeypatch.setattr(ensembl_local, "species_list", lambda: ["homo_sapiens", "mus_musculus", "rattus_norvegicus"])
     text = ("Human RA-FLS were stimulated with IL-1β, which induced IL6. "
             "In rats with arthritis, PIA elevated IL1B. Mice and rats were compared for TNF and IL1B.")
     mentions = ["Human RA-FLS", "rats", "Mice"]                             # Layer 4 organism mentions

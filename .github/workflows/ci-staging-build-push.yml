@@ -139,10 +139,7 @@ jobs:
         LLM_BASE_URL: http://127.0.0.1:9/v1
         LLM_MODEL: ci-dummy
         ENABLE_PLN: 'false'
-      run: |
-        # Tests listed in .github/ci-known-failures.txt fail on the current code and are tracked as issues.
-        DESELECT=$(grep -v '^\s*#' .github/ci-known-failures.txt | grep . | sed 's/^/--deselect=/' | tr '\n' ' ')
-        pytest tests/ $DESELECT --cov=api --cov=src --cov-report=xml --cov-report=term -q
+      run: pytest tests/ --cov=api --cov=src --cov-report=xml --cov-report=term -q
 
     - name: Upload test results
       uses: actions/upload-artifact@v4

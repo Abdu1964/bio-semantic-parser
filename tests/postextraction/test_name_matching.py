@@ -308,7 +308,7 @@ def test_paper_defined_abbreviations_are_found():
 
 def test_paper_abbreviation_expanded_before_lookup():
     en.reset_document_cache()
-    en._document_abbrevs.update(en.find_abbreviations(ABBREV_TEXT))
+    en._doc().abbrevs.update(en.find_abbreviations(ABBREV_TEXT))
     assert en._expand_document_abbreviations("HGPS patients") == "Hutchinson-Gilford progeria syndrome patients"
     assert en._expand_document_abbreviations("APOE") == "APOE"
     seen = []
