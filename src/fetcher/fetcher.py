@@ -262,7 +262,9 @@ def _save_figures(data: bytes, filename: str, content_type: str, document_id: st
         return
     try:
         from src.figures import extract_figures, figures_dir, save_figures
-        figures = extract_figures(data, filename, content_type)
+        from src.fetcher.pmc_package import package_files
+        files = package_files(data) if b"<graphic" in data[:5_000_000] else []   # XML alone (by PMC ID): its images
+        figures = extract_figures(data, filename, content_type, files)
         path = save_figures(figures or [], figures_dir(document_id))       # no figures also replaces an old index
         if figures:
             with_caption = sum(bool(f.caption) for f in figures)

@@ -102,3 +102,13 @@ if "openai" not in sys.modules:
 if "instructor" not in sys.modules:
     _instructor = _stub_module("instructor")
     _instructor.patch = MagicMock(return_value=MagicMock())
+
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _figures_in_tmp(tmp_path, monkeypatch):
+    """Figures saved by any test go to a temp folder, never into data/figures."""
+    from src.figures.extract import extract
+    monkeypatch.setattr(extract, "FIGURES_ROOT", tmp_path / "figures")
