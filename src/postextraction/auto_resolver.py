@@ -104,97 +104,77 @@ def _llm_fix_relation(record: dict, source_text: str) -> Optional[str]:
     return _as_relation(data.get("relation")) or None
 
 
-def auto_resolve_flagged(records: list, text_by_doc: dict) -> tuple:
-    """
-    Process flagged records before human_review.jsonl is written.
-    Returns (updated_records, n_auto_resolved).
-    High/medium confidence fixes: flagged_for_review cleared, auto_resolved=True.
-    Low confidence or unresolvable: flagged_for_review stays True.
-    """
-    n_resolved = 0
+_WORKERS = int(os.getenv("AUTO_RESOLVE_WORKERS", "4"))
 
-    for r in records:
-        if not r.get("flagged_for_review"):
+
+def _unresolved_id(cid: str) -> bool:
+    return not cid or cid.startswith("TEXT:") or cid == "NEEDS_REVIEW"
+
+
+def _worth_trying(r: dict) -> bool:
+    """Only records a retry can fix: network-failed entities or REVIEW/SKIPPED relations."""
+    if not r.get("flagged_for_review") or r.get("is_contradiction"):
+        return False
+    if r.get("subject_non_canonical") or r.get("object_non_canonical"):
+        return False                                   # discarded at the gate anyway
+    sides = [s for s in ("subject", "object") if _unresolved_id(r.get(f"{s}_id", ""))]
+    if any(not r.get(f"{s}_network_degraded") for s in sides):
+        return False                                   # lookups already ran without network errors
+    return bool(sides) or r.get("validation_verdict") in ("REVIEW", "SKIPPED")
+
+
+def _resolve_one(r: dict, text_by_doc: dict) -> bool:
+    """Retry one flagged record in place; True if it can now go to the KG."""
+    source_text = _record_text(r, text_by_doc.get(r.get("document_id", ""), ""))
+    resolved = False
+
+    # ── Case 1: entities whose lookup failed on the network ──
+    for side in ("subject", "object"):
+        if not _unresolved_id(r.get(f"{side}_id", "")):
             continue
+        fix = _resolve_entity_id(r.get(f"{side}_name", ""), r.get(f"{side}_type", "OTHER"),
+                                 source_text, r.get("species", ""))
+        if fix and not fix.get("needs_review"):
+            r[f"{side}_id"]             = fix["canonical_id"]
+            r[f"{side}_canonical_name"] = fix.get("canonical_name", "")
+            r[f"{side}_id_source"]      = fix.get("id_source", "")
+            r[f"{side}_needs_review"]   = False
+            r[f"{side}_source_url"]     = fix.get("source_url", "")
+            r[f"{side}_network_degraded"] = False
+            logger.info("auto_resolver: resolved %s %r → %s", side, r[f"{side}_name"], fix["canonical_id"])
+            resolved = True
+    if _unresolved_id(r.get("subject_id", "")) or _unresolved_id(r.get("object_id", "")):
+        return False
 
-        doc_id      = r.get("document_id", "")
-        source_text = _record_text(r, text_by_doc.get(doc_id, ""))
-        resolved    = False
+    # ── Case 2: REVIEW/SKIPPED — fix the relation, then re-validate ──
+    verdict = r.get("validation_verdict", "")
+    if verdict in ("REVIEW", "SKIPPED"):
+        new_rel = _llm_fix_relation(r, source_text)
+        if not new_rel:
+            return False
+        from src.postextraction import semantic_validation
+        checked = semantic_validation.validate({**r, "relation": new_rel}, source_text)
+        if checked.get("validation_verdict") != "VALID":
+            return False
+        r.update({k: v for k, v in checked.items() if k.startswith("validation_") or k == "relation"})
+        r["auto_resolved_relation"] = True
+        logger.info("auto_resolver: re-validated [%s] → [%s] → [%s]",
+                    r.get("subject_name"), new_rel, r.get("object_name"))
+        resolved = True
+    return resolved and r.get("validation_verdict") not in ("REVIEW", "REJECT", "SKIPPED")
 
-        # ── Case 1: TEXT: entities — re-run normalization with source context ──
-        s_id = r.get("subject_id", "")
-        o_id = r.get("object_id",  "")
-        s_needs = s_id.startswith("TEXT:") or s_id == "NEEDS_REVIEW"
-        o_needs = o_id.startswith("TEXT:") or o_id == "NEEDS_REVIEW"
 
-        if s_needs:
-            fix = _resolve_entity_id(
-                r.get("subject_name", ""),
-                r.get("subject_type", "OTHER"),
-                source_text,
-                r.get("species", ""),
-            )
-            if fix and not fix.get("needs_review"):
-                r["subject_id"]            = fix["canonical_id"]
-                r["subject_canonical_name"]= fix.get("canonical_name", "")
-                r["subject_id_source"]     = fix.get("id_source", "llm")
-                r["subject_needs_review"]  = False
-                r["subject_source_url"]    = fix.get("source_url", "")
-                logger.info("auto_resolver: resolved subject %r → %s", r["subject_name"], fix["canonical_id"])
-                resolved = True
-
-        if o_needs:
-            fix = _resolve_entity_id(
-                r.get("object_name", ""),
-                r.get("object_type", "OTHER"),
-                source_text,
-                r.get("species", ""),
-            )
-            if fix and not fix.get("needs_review"):
-                r["object_id"]            = fix["canonical_id"]
-                r["object_canonical_name"]= fix.get("canonical_name", "")
-                r["object_id_source"]     = fix.get("id_source", "llm")
-                r["object_needs_review"]  = False
-                r["object_source_url"]    = fix.get("source_url", "")
-                logger.info("auto_resolver: resolved object %r → %s", r["object_name"], fix["canonical_id"])
-                resolved = True
-
-        # After entity resolution, check if both IDs are now valid
-        s_id_new = r.get("subject_id", "")
-        o_id_new = r.get("object_id",  "")
-        s_still_bad = s_id_new.startswith("TEXT:") or s_id_new == "NEEDS_REVIEW"
-        o_still_bad = o_id_new.startswith("TEXT:") or o_id_new == "NEEDS_REVIEW"
-
-        # ── Case 2: Semantic REVIEW/REJECT/SKIPPED — fix the relation ──────────
-        verdict = r.get("validation_verdict", "")
-        if verdict in ("REVIEW", "REJECT", "SKIPPED") and not (s_still_bad or o_still_bad):
-            new_rel = _llm_fix_relation(r, source_text)
-            if new_rel:
-                # Only the relation changes; then re-validate
-                candidate = {**r, "relation": new_rel}
-                from src.postextraction import semantic_validation
-                checked = semantic_validation.validate(candidate, source_text)
-                if checked.get("validation_verdict") == "VALID":
-                    r.update({k: v for k, v in checked.items() if k.startswith("validation_") or k == "relation"})
-                    r["auto_resolved_relation"] = True
-                    verdict = "VALID"
-                    logger.info("auto_resolver: re-validated [%s] → [%s] → [%s]",
-                                r.get("subject_name"), new_rel, r.get("object_name"))
-                    resolved = True
-
-        # ── Clear flag only when both entities resolved AND relation fixed ─────
-        s_final = r.get("subject_id", "")
-        o_final = r.get("object_id",  "")
-        both_valid = (
-            s_final and not s_final.startswith("TEXT:") and s_final != "NEEDS_REVIEW"
-            and o_final and not o_final.startswith("TEXT:") and o_final != "NEEDS_REVIEW"
-        )
-        relation_ok = verdict not in ("REVIEW", "REJECT", "SKIPPED")
-
-        if both_valid and relation_ok and resolved:
+def auto_resolve_flagged(records: list, text_by_doc: dict) -> tuple:
+    """Retry flagged records that a retry can fix (in parallel). Returns (records, n_resolved)."""
+    from concurrent.futures import ThreadPoolExecutor
+    todo = [r for r in records if _worth_trying(r)]
+    with ThreadPoolExecutor(max_workers=_WORKERS) as ex:
+        from src.postextraction.entity_normalization import in_document
+        results = list(ex.map(in_document(lambda r: _resolve_one(r, text_by_doc)), todo))
+    for r, ok in zip(todo, results):
+        if ok:
             r["flagged_for_review"] = False
             r["auto_resolved"]      = True
             r["review_reason"]      = ""
-            n_resolved += 1
-
-    return records, n_resolved
+    logger.info("auto_resolver: retried %d record(s); %d resolved", len(todo), sum(results))
+    return records, sum(results)

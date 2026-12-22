@@ -9,6 +9,7 @@ from urllib.parse import quote
 
 from src.llm_client import call_llm, parse_json, MODEL as _MODEL
 from src.postextraction import entity_normalization as en
+from src.postextraction.lookup_cache import PersistentCache
 
 logger = logging.getLogger(__name__)
 
@@ -23,8 +24,8 @@ _PREFIX_ALIAS  = {"msh": "mesh", "nci": "ncit", "ncbi_taxon": "ncbitaxon", "wiki
 _WD_XREF_PROPS = {"P486": "mesh", "P2892": "umls", "P5270": "mondo", "P699": "doid", "P686": "go",
                   "P3841": "hp", "P1748": "ncit", "P683": "chebi", "P685": "ncbitaxon", "P1554": "uberon"}
 
-_xref_cache: dict = {}
-_definition_cache: dict = {}
+_xref_cache = PersistentCache("xref_cache")
+_definition_cache = PersistentCache("definition_cache")
 _verdict_cache: dict = {}
 
 

@@ -18,7 +18,7 @@ def _is_other_type(entity_type: str) -> bool:
 
 def _figure_provenance(r: dict, text_facts: list) -> dict:
     """For a figure fact inserted without review: the figure and the text fact that confirmed it, kept for audit."""
-    from src.figures.vision.relations import corroborating_fact
+    from src.figures.review import corroborating_fact
     if r.get("section") != "figure":
         return {}
     t = corroborating_fact(r, text_facts) or {}
@@ -28,7 +28,7 @@ def _figure_provenance(r: dict, text_facts: list) -> dict:
 
 def route(records: list) -> tuple:
     """Split records into (auto_insert, human_review)."""
-    from src.figures.vision.relations import review_required
+    from src.figures.review import review_required
     auto_insert  = []
     human_review = []
     text_facts   = [r for r in records if r.get("section") != "figure"]

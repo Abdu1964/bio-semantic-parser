@@ -4,13 +4,13 @@ from pathlib import Path
 
 from src.fetcher.archive import pick_main, unpack
 from src.fetcher.format_detector import ARCHIVES, FormatDetector
-from src.figures.figure import Figure
-from src.figures.jats_figures import extract_jats_figures
-from src.figures.pdf_figures import extract_pdf_figures
+from src.figures.extract.figure import Figure
+from src.figures.extract.jats_figures import extract_jats_figures
+from src.figures.extract.pdf_figures import extract_pdf_figures
 
 FIGURES_ROOT = Path("data/figures")
 
-
+# Extract figures from various document formats
 def extract_figures(data: bytes, filename: str = "", content_type: str = "") -> list:
     """Figures from a PDF, JATS XML, or an archive holding either (other formats have none)."""
     fmt = FormatDetector().detect(content_type, data=data, filename=filename)

@@ -317,3 +317,16 @@ def test_paper_abbreviation_expanded_before_lookup():
         en.normalize_entity("AP", "BIOLOGICAL_PROCESS")
     assert seen == ["Antagonistic pleiotropy"]
     en.reset_document_cache()
+
+
+def test_greek_letters_keep_isoforms_apart():
+    assert match_quality("ERα", "ERβ", []) == "none" and term_key("ERα") != term_key("ERβ")
+    assert match_quality("TNF-α", "TNF alpha", []) == EXACT and match_quality("IFN-γ", "IFN gamma", []) == EXACT
+
+
+@pytest.mark.parametrize("query,label,expected", [
+    ("T cells", "tumor cells", "none"), ("B cells", "bone cells", "none"),
+    ("D. melanogaster", "Drosophila melanogaster", EXACT), ("E. coli", "Escherichia coli", EXACT),
+])
+def test_abbreviation_shortcut_is_only_for_binomials(query, label, expected):
+    assert match_quality(query, label, []) == expected

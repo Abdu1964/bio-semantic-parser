@@ -3,7 +3,7 @@ import os
 import re
 from collections import Counter
 
-from src.figures.figure import Figure
+from src.figures.extract.figure import Figure
 from src.figures.ocr import is_scanned
 
 # "Figure 2. Title", "Fig. 2: ...", "FIGURE 2 Title" — not body text like "Figure 2 shows".

@@ -83,3 +83,18 @@ def test_reference_removal_stops_at_the_next_section():
     out = TextCleaner()._remove_reference_blocks(text)
     assert "Smith J" not in out
     assert "Supplementary Results\nIL6 expression increased in samples collected in 2020." in out
+
+
+def test_scientific_notation_is_never_rewritten():
+    sci = "Cells at 1e6, 2e6, 3e6, 1e9, 2e9 and 5e10 per ml."
+    c = TextCleaner()
+    assert c._repair_dash_glyphs(_pages(sci, sci, sci)) == _pages(sci, sci, sci) and c.dashes_repaired == 0
+
+
+def test_repeated_body_lines_are_not_furniture():
+    pages = [f"Running header of the book {i}\nIntro line for page {i}\nMore text here\n"
+             f"IL-6 concentration: {10 * i}\nTable continues on page {i}\nClosing body text\n"
+             f"Copyright Elsevier 2025\n{i}" for i in range(10)]
+    out = TextCleaner()._remove_page_noise(_pages(*pages))
+    assert "Running header" not in out and "Copyright" not in out
+    assert out.count("IL-6 concentration:") == 10
