@@ -359,15 +359,24 @@ def process(
     if _n_local:
         log(f"  → {_n_local} names without an ontology ID given a local ID")
 
+    # ── Concept alignment ───────────────────────────────────────────
+    # Merge same-concept entities that normalized to different IDs across sentences.
+    if step_cb: step_cb(1, "Entity Normalization", "aligning near-duplicate concepts")
+    log("  Concept alignment — merging same-concept entities across mentions")
+    records = concept_alignment.align_concepts(records)
+    log("  KG alignment — reusing existing nodes for the same concepts")
+    records = atomspace_alignment.align_with_kg(records)
+
+    # Both sides still without an ID once alignment had its chance: not biomedical, or not groundable.
     n_flagged_non_bio = 0
     for r in records:
         if r.get("flagged_for_review"):
             continue   # already flagged — don't double-flag
         s_id = r.get("subject_id", "")
         o_id = r.get("object_id",  "")
-        s_ok = _has_ontology_id(s_id)
-        o_ok = _has_ontology_id(o_id)
-        if not s_ok and not o_ok:
+        s_ok = _has_ontology_id(s_id) or bool(r.get("subject_local_id") and r.get("subject_alignment"))
+        o_ok = _has_ontology_id(o_id) or bool(r.get("object_local_id") and r.get("object_alignment"))
+        if not s_ok and not o_ok:                       # a local ID shared with the KG counts as grounded
             r["flagged_for_review"] = True
             r["review_reason"] = (
                 f"Neither entity resolved to a recognized biomedical ontology ID "
@@ -382,13 +391,6 @@ def process(
     if n_flagged_non_bio:
         log(f"  → {n_flagged_non_bio} triple(s) flagged: both entities lack ontology IDs")
 
-    # ── Concept alignment ───────────────────────────────────────────
-    # Merge same-concept entities that normalized to different IDs across sentences.
-    if step_cb: step_cb(1, "Entity Normalization", "aligning near-duplicate concepts")
-    log("  Concept alignment — merging same-concept entities across mentions")
-    records = concept_alignment.align_concepts(records)
-    log("  KG alignment — reusing existing nodes for the same concepts")
-    records = atomspace_alignment.align_with_kg(records)
     log("  Fact alignment — one edge per claim")
     records = fact_alignment.align_facts(records)
     records = fact_alignment.align_facts_with_kg(records)

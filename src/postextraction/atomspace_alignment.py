@@ -38,7 +38,7 @@ def _kg_concepts() -> dict:
                         continue
                     prefix = en._ontology_prefix_of(cid)
                     c = concepts.setdefault(cid, {
-                        "id": cid, "key": ca._key(cid), "prefix": prefix, "rank": en._ontology_rank(prefix),
+                        "id": cid, "key": ca._key(cid), "prefix": prefix, "rank": ca.rank(cid),
                         "fam": en._PREFIX_FAMILY.get(prefix) or en._TYPE_FAMILY.get(r.get(f"{side}_type"), "concept"),
                         "label": r.get(f"{side}_canonical_name") or r.get(f"{side}_name") or "",
                         "names": set(), "evidence": [], "mentions": 0, "origin": "kg",
@@ -131,16 +131,14 @@ def align_with_kg(records: list) -> list:
         return records
     for r in records:
         for side in ("subject", "object"):
-            a = r.get(f"{side}_id", "")
+            a = ca.concept_id(r, side)
             if a not in matches:
                 continue
             b, method, score, reason = matches[a]
             link = {"from": a, "from_name": concepts[a]["label"], "to": b, "to_name": concepts[b]["label"],
                     "method": method, "score": score, "reason": reason, "scope": "kg"}
             if concepts[b]["rank"] <= concepts[a]["rank"]:     # reuse the existing node
-                for f, v in concepts[b]["rec"].items():
-                    if v:
-                        r[f"{side}_{f}"] = v
+                ca.set_concept(r, side, {**concepts[b]["rec"], "id": b})
                 r[f"{side}_synonyms"] = ca._merged_synonyms(concepts[b]["rec"].get("synonyms"),
                                                             concepts[a]["rec"].get("synonyms"), sorted(concepts[a]["names"]))
                 r[f"{side}_aliases"] = sorted({*r.get(f"{side}_aliases", []), a})
