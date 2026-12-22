@@ -80,3 +80,13 @@ def test_mistagged_noun_and_closing_quote_kept():
     assert N.clean_name("schizophrenia,") == "schizophrenia"
     assert N.clean_name("Clostridioides difﬁcile") == "Clostridioides difﬁcile"
     assert N.clean_name("KRAS Signaling Up") == "KRAS Signaling Up"
+
+
+def test_shorter_name_guard():
+    _model_or_skip()
+    assert N.shorter_name("Lamin B1 intensity", "Lamin B1") and N.shorter_name("gene a is", "gene")
+    assert not N.shorter_name("cellular senescence", "Cellular senescence")
+    assert not N.shorter_name("circular RNAs", "circular RNA")
+    assert not N.shorter_name("progressively fail over time", "fail")
+    assert N.shorter_name("telomere syndromes115", "telomere syndromes")
+    assert N.shorter_name("OPEN ACCESS 4428 rs77972827", "rs77972827")
