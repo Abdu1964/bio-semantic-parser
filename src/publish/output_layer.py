@@ -104,19 +104,22 @@ def _run_dir(paper_name: str = "", doc_id: str = "", species: str = "", entity_i
 
 def process(records: list, verbose: bool = False, text_by_doc: dict = None,
             formats: str = "both", paper_name: str = "", doc_id: str = "",
-            species: str = "", entity_id: str = "") -> dict:
+            species: str = "", entity_id: str = "", log_fn=None) -> dict:
     """
     Run Layer 8 on all records from Layer 7.
 
     Args:
         records — list of post-extracted relation records
         verbose — print step-by-step progress
+        log_fn  — gets the step lines (not per-file or per-fact detail), e.g. for the UI log
 
     Returns: summary dict with run_dir, neo4j, metta, counts
     """
     def log(msg: str):
         if verbose:
             print(f"  [Layer 8] {msg}")
+        if log_fn and not msg.startswith("     ") and not msg.lstrip().startswith(("✓", "✗", "Source:")):
+            log_fn(f"  {msg}")
 
     if not records:
         log("No records to process.")
@@ -155,6 +158,15 @@ def process(records: list, verbose: bool = False, text_by_doc: dict = None,
     discarded += generic
     log(f"  → {len(auto_insert)} auto-insert  |  {len(human_review)} → human review  |  "
         f"{len(discarded)} discarded (rejected.jsonl)")
+    try:                                     # concepts with no ID of their own: link to a broader ontology term
+        from src.postextraction.ontology_parent import attach_parents, parent_edges
+        n_par = attach_parents(auto_insert)
+        links = parent_edges(auto_insert)
+        auto_insert += links
+        if n_par:
+            log(f"  → {len(links)} concept(s) with no ID of their own linked to a broader ontology term (subclass_of)")
+    except Exception as e:
+        log(f"  ontology parent step skipped: {e}")
     if discarded:
         _write_rejected(discarded, run)
     _write_figure_facts(auto_insert, run)
