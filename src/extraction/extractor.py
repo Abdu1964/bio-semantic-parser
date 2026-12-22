@@ -777,7 +777,8 @@ def extract_batch(chunks: list) -> list:
     _WORKERS = int(os.getenv("LLM_CHUNK_CONCURRENCY", "4"))
 
     doc_id   = (chunks[0].get("document_id", "") if chunks else "")
-    _safe_id = doc_id.replace("/", "_").replace(":", "_") if doc_id else "unknown"
+    from src.pipeline_checkpoint import checkpoint_name
+    _safe_id = checkpoint_name(doc_id) if doc_id else "unknown"
     _ckpt_dir = Path(os.getenv("CHECKPOINTS_DIR", "data/checkpoints"))
     _ckpt_dir.mkdir(parents=True, exist_ok=True)
     _progress_path = _ckpt_dir / f"{_safe_id}_layer6_progress.jsonl"

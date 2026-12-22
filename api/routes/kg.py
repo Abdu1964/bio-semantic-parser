@@ -161,7 +161,8 @@ async def commit_existing_outputs(
             from tools.verify_kg import run_verification
             from tests.demo_showcase import _build_compare_page
 
-            _safe_id = doc_id.replace('/', '_').replace(':', '_')
+            from src.pipeline_checkpoint import checkpoint_name
+            _safe_id = checkpoint_name(doc_id)
             _staging = _ROOT / "data" / "staging" / f"{_safe_id}_{output_format}.db"
             if _staging.exists():
                 try:
