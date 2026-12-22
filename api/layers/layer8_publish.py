@@ -36,7 +36,8 @@ def run_layer8(emit, doc_id, _safe_id, processed, tagged_chunks, staging_db,
 
         pub     = pub_process(processed, verbose=False, text_by_doc=text_by_doc,
                               formats=output_format, paper_name=title, doc_id=doc_id,
-                              species=species, entity_id=source_entity)
+                              species=species, entity_id=source_entity,
+                              log_fn=lambda m: _log(emit, 8, m))
         staging.use("")
         run_dir = Path(pub.get("run_dir", ""))
 

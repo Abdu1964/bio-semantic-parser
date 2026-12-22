@@ -697,7 +697,7 @@ def _fact_text(f: dict) -> str:
     return f"{s} {neg}{str(f.get('relation', '')).replace('_', ' ')} {o}"
 
 
-def _accuracy(kg_facts: list) -> dict | None:
+def _accuracy(kg_facts: list, log=None) -> dict | None:
     """Precision and recall of the KG facts against each paper in _TEXT_CACHE."""
     from src.postextraction.entity_normalization import find_abbreviations
     from src.postextraction.name_matching import tokens
@@ -1425,7 +1425,7 @@ def run_verification(
     _eval_path    = out_json.parent / "eval_report.json"
 
     if fetch_text and _TEXT_CACHE:
-        _eval_metrics = _accuracy(triples)
+        _eval_metrics = _accuracy(triples, log)
         if _eval_metrics:
             try:
                 _eval_path.write_text(json.dumps(_eval_metrics, indent=2))
