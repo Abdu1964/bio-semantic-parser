@@ -96,7 +96,8 @@ def _llm_pick(span: str, sentence: str) -> str:
         "If the span is already the entity's name (e.g. 'amyotrophic lateral sclerosis', 'accelerated aging'), "
         "return it unchanged. Otherwise return the noun phrase the span names, copied exactly from the span, "
         "with its qualifiers (the gene, protein, chemical, cell, disease, process...); drop only verbs, "
-        "adverbs and clause words around it (e.g. 'reversibly inhibiting TACE/ ADAM17' -> 'TACE/ ADAM17').\n"
+        "adverbs and clause words around it (e.g. 'reversibly inhibiting TACE/ ADAM17' -> 'TACE/ ADAM17'). "
+        "Keep words that name its state or kind ('altered intercellular communication', 'disabled macroautophagy').\n"
         'Return JSON: {"name": "<name>"}')
     try:
         data = parse_json(call_llm([{"role": "user", "content": prompt}], temperature=0.0, max_tokens=40))

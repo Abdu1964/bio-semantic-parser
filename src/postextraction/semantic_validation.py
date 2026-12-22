@@ -26,7 +26,9 @@ def _scope(record: dict) -> str:
 
 
 _NAME_HINT = ("the entity's name only, copied from the text without extra words "
-              "(e.g. 'gene a is' -> 'gene'); the same name if it is already right")
+              "(e.g. 'gene a is' -> 'gene', 'SIRT6 overexpression' -> 'SIRT6'); keep words that name its state "
+              "or kind ('altered intercellular communication', 'disabled macroautophagy', "
+              "'immunotherapeutic interventions'); the same name if it is already right")
 
 
 def _fix_names(record: dict, data: dict) -> dict:
