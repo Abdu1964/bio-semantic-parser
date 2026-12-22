@@ -70,7 +70,8 @@ def run_layer1(emit, input_type, input_value, source_name, output_format, regist
         except Exception:
             pass
 
-        _safe_id         = doc_id.replace("/", "_").replace(":", "_")
+        from src.pipeline_checkpoint import checkpoint_name
+        _safe_id         = checkpoint_name(doc_id)
         _ckpt_meta_path  = Path(f"data/checkpoints/{_safe_id}/meta.json")
         _staging_db_path = Path(f"data/staging/{_safe_id}_{output_format}.db")
         _completed_layers = []

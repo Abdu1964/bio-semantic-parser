@@ -21,9 +21,18 @@ LAYER_NAMES = {
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
+def checkpoint_name(doc_id: str) -> str:
+    """The one folder/file name for a paper's checkpoints and staging DB. Kept whole; a name too long for the
+    file system keeps its start plus a hash of the full ID, so two papers never share it."""
+    safe = doc_id.replace("/", "_").replace(":", "_")
+    if len(safe.encode()) <= 200:
+        return safe
+    import hashlib
+    return safe.encode()[:180].decode(errors="ignore") + "-" + hashlib.sha256(doc_id.encode()).hexdigest()[:8]
+
+
 def _ckpt_dir(doc_id: str) -> Path:
-    safe = doc_id.replace("/", "_").replace(":", "_")[:64]
-    return _CHECKPOINT_ROOT / safe
+    return _CHECKPOINT_ROOT / checkpoint_name(doc_id)
 
 
 def _layer_file(doc_id: str, layer: int) -> Path:

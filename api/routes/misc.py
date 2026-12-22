@@ -126,8 +126,8 @@ async def checkpoint_status(doc_id: str = "", filename: str = ""):
         ckpt_root = _ROOT / "data" / "checkpoints"
 
         if doc_id:
-            _safe = doc_id.replace("/", "_").replace(":", "_")
-            ckpt  = ckpt_root / _safe / "meta.json"
+            from src.pipeline_checkpoint import checkpoint_name
+            ckpt  = ckpt_root / checkpoint_name(doc_id) / "meta.json"
             if ckpt.exists():
                 meta       = _j.loads(ckpt.read_text())
                 completed  = meta.get("completed_layers", [])
@@ -172,8 +172,8 @@ async def resume_from_layer(
     """Reset checkpoint so pipeline resumes from from_layer (optionally from_substep) on next run."""
     try:
         import json as _j
-        _safe_doc = doc_id.replace("/", "_").replace(":", "_")
-        ckpt_meta = _ROOT / "data" / "checkpoints" / _safe_doc / "meta.json"
+        from src.pipeline_checkpoint import checkpoint_name
+        ckpt_meta = _ROOT / "data" / "checkpoints" / checkpoint_name(doc_id) / "meta.json"
         if not ckpt_meta.exists():
             return {"ok": True, "msg": "No checkpoint — pipeline will run from scratch"}
 
