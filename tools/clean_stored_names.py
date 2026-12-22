@@ -165,7 +165,7 @@ def _rewrite_db(db, mapping):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default="data/kg_output")
-    ap.add_argument("--db", nargs="*", default=sorted(glob.glob("data/triple_store*.db")))
+    ap.add_argument("--db", nargs="*", default=sorted(glob.glob("data/triple_store*.db") + glob.glob("data/staging/*.db")))
     ap.add_argument("--apply", action="store_true", help="write changes (default: report only)")
     ap.add_argument("--llm", action="store_true", help="also check each name with the LLM")
     ap.add_argument("--save", help="write the planned changes to this JSON file")

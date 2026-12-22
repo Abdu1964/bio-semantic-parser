@@ -11,6 +11,7 @@ def run(
     out_dir:    Path | str | None = None,
     fetch_text: bool  = True,
     formats:    str   = "neo4j",
+    log=None,
 ) -> dict | None:
     """Run KG accuracy evaluation (precision / recall / F1)."""
     from tools.verify_kg import run_verification
@@ -27,6 +28,7 @@ def run(
         out_html   = out_html,
         out_json   = out_json,
         formats    = formats,
+        log        = log,
     )
 
     # Load eval_report.json written by run_verification (contains recall metrics)

@@ -121,6 +121,7 @@ def run_layer8(emit, doc_id, _safe_id, processed, tagged_chunks, staging_db,
                 out_dir    = run_dir,
                 fetch_text = True,
                 formats    = output_format,
+                log        = lambda m: _log(emit, 8, m),
             )
             if _acc:
                 deep_vdata = _acc

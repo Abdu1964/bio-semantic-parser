@@ -510,6 +510,28 @@ def verify_triple(triple: dict, fetch_text: bool = False) -> dict:
 
 _KEY_WINDOW = int(os.getenv("ACCURACY_WINDOW_CHARS", "10000"))
 _JUDGE_BATCH = 25
+_WORKERS = int(os.getenv("ACCURACY_WORKERS", "8"))      # LLM calls in flight; results kept in input order
+
+
+def _parallel(fn, items: list, log=None, what: str = "") -> list:
+    """fn over items on _WORKERS threads, results in the items' order; `log` gets progress about every 10%."""
+    import threading
+    done, lock, step = [0], threading.Lock(), max(1, len(items) // 10)
+
+    def run(x):
+        out = fn(x)
+        if log:
+            with lock:
+                done[0] += 1
+                if done[0] % step == 0 or done[0] == len(items):
+                    log(f"  {what}: {done[0]}/{len(items)}")
+        return out
+
+    if len(items) < 2 or _WORKERS < 2:
+        return [run(x) for x in items]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(min(_WORKERS, len(items))) as ex:
+        return list(ex.map(run, items))
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z(\[])")
 
 
@@ -552,18 +574,21 @@ def _squash(s: str) -> str:
     return re.sub(r"\s+", " ", (s or "").lower()).strip()
 
 
-def _key_facts(text: str) -> list:
+def _key_facts(text: str, log=None) -> list:
     """The paper's distinct findings, each kept only if its sentence is in the text."""
     from src.llm_client import call_llm, parse_json
     from src.postextraction.name_matching import term_key
     system, plain, facts, seen = _key_system(), _squash(text), [], set()
-    for window in _windows(text, _KEY_WINDOW):
+
+    def read(window):
         try:
             raw = call_llm([{"role": "system", "content": system},
                             {"role": "user", "content": f"TEXT:\n{window}"}], max_tokens=4096)
-            found = parse_json(raw).get("relations", [])
+            return parse_json(raw).get("relations", [])
         except Exception:
-            continue
+            return []
+
+    for found in _parallel(read, _windows(text, _KEY_WINDOW), log, "reading the paper for its findings (parts)"):
         for f in found if isinstance(found, list) else []:
             if not isinstance(f, dict) or not all(f.get(k) for k in ("subject", "relation", "object")):
                 continue
@@ -647,12 +672,10 @@ def _evidence(fact: dict, sentences: list, abbrevs: dict) -> str:
     return " … ".join(hits[:3])[:1500]
 
 
-def _judge(items: list, prompt: str) -> list:
+def _judge(items: list, prompt: str, log=None, what: str = "judging") -> list:
     """LLM yes/no for each item, in batches; False when the LLM is unavailable."""
     from src.llm_client import call_llm, parse_json
-    out = []
-    for b in range(0, len(items), _JUDGE_BATCH):
-        batch = items[b:b + _JUDGE_BATCH]
+    def ask(batch):
         listing = "\n".join(f"{i}. {x}" for i, x in enumerate(batch, 1))
         try:
             raw = call_llm([{"role": "user", "content":
@@ -661,8 +684,10 @@ def _judge(items: list, prompt: str) -> list:
             yes = {int(x) for x in parse_json(raw).get("yes", [])}
         except Exception:
             yes = set()
-        out += [i in yes for i in range(1, len(batch) + 1)]
-    return out
+        return [i in yes for i in range(1, len(batch) + 1)]
+
+    batches = [items[b:b + _JUDGE_BATCH] for b in range(0, len(items), _JUDGE_BATCH)]
+    return [v for part in _parallel(ask, batches, log, what) for v in part]
 
 
 def _fact_text(f: dict) -> str:
@@ -685,7 +710,7 @@ def _accuracy(kg_facts: list) -> dict | None:
         if not text:
             continue
         kg = [f for f in kg_facts if doc_id in (f.get("source_papers") or "")]
-        key = _key_facts(text)
+        key = _key_facts(text, log)
         abbrevs = find_abbreviations(text)
         sentences = [(s, set(tokens(s))) for s in _SENTENCE_END.split(text) if len(s) > 20]
 
@@ -715,7 +740,8 @@ def _accuracy(kg_facts: list) -> dict | None:
                 candidates += [(i, f) for _, f in ranked[:3]]
         verdicts = _judge([f"Paper finding: {_fact_text(key[i])}  |  KG fact: {_fact_text(f)}" for i, f in candidates],
                           "For each item, does the KG fact express the paper's finding (the same entities, or a "
-                          "listed member of them, in the same direction of effect)? Different wording counts.")
+                          "listed member of them, in the same direction of effect)? Different wording counts.",
+                          log, "matching paper findings to KG facts (batches)")
         for (i, f), same in zip(candidates, verdicts):
             if same and not hit[i]:
                 hit[i] = True
@@ -730,7 +756,8 @@ def _accuracy(kg_facts: list) -> dict | None:
                          f"Reasoning given: \"{(f.get('reasoning') or '')[:300]}\"  |  Fact: {_fact_text(f)}"
                          for f, e in zip(rest, evid)],
                         "For each item, does the text state or directly imply the fact? Judge the text, not the "
-                        "reasoning; the reasoning only shows where the fact came from.")
+                        "reasoning; the reasoning only shows where the fact came from.",
+                        log, "checking KG facts against the text (batches)")
         supported |= {f.get("id") for f, ok in zip(rest, stated) if ok}
         for f, e, ok in zip(rest, evid, stated):
             support_how[f.get("id")] = (("stated by the text (LLM judged)" if ok else "not stated by the text"), e)
@@ -1170,6 +1197,7 @@ def run_verification(
     out_html: Path = _OUT_HTML,
     out_json: Path = _OUT_JSON,
     progress_cb=None,
+    log=None,              # progress lines for the UI
     db_path=None,          # explicit override (e.g. staging DB before commit)
     formats: str = "neo4j",  # which format DB to read from when db_path not set
     include_human_review: bool = None,  # None = auto: True only for unified DB, False for staging
@@ -1359,6 +1387,8 @@ def run_verification(
             v = verify_triple(t, fetch_text=fetch_text)
         v["in_kg"] = not (t.get("_pre_status") or t.get("_human_review"))   # rejected/review rows are not in the KG
         results.append(v)
+        if log and (i % max(1, len(all_triples) // 10) == 0 or i == len(all_triples)):
+            log(f"  checking each fact against the paper: {i}/{len(all_triples)}")
         if progress_cb:
             progress_cb(i, len(all_triples), v["overall_status"],
                         v["subject"], v["relation"], v["object"])
