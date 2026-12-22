@@ -30,12 +30,13 @@ _NAME_HINT = ("the entity's name only, copied from the text without extra words 
 
 
 def _fix_names(record: dict, data: dict) -> dict:
+    from src.postextraction.name_trim import shorter_name
     """Use the validator's subject/object names when they are the current name without extra words."""
     out = {}
     for side in ("subject", "object"):
         cur = str(record.get(f"{side}_name") or "")
         new = str(data.get(f"{side}_name") or "").strip()
-        if new and new != cur and len(new) > 1 and new.lower() in cur.lower():
+        if shorter_name(cur, new):
             out[f"{side}_name"] = new
             out.setdefault(f"{side}_span", record.get(f"{side}_span") or cur)
     return out

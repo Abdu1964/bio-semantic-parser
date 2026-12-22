@@ -104,7 +104,7 @@ def _llm_pick(span: str, sentence: str) -> str:
     except Exception as e:
         logger.warning("name_trim LLM failed for %r: %s", span, e)
         return ""
-    return out if out and out.lower() in span.lower() else ""
+    return out if shorter_name(span, out) else ""
 
 
 @functools.lru_cache(maxsize=8192)
@@ -121,6 +121,18 @@ def _clean(name: str, sentence: str) -> str:
     if clause and _LLM:
         out = _llm_pick(out, sentence) or out
     return out
+
+
+def shorter_name(old: str, new: str) -> bool:
+    """`new` is `old` without extra words: whole words of it, not only a case change, still holding a noun."""
+    if not new or len(new) < 2 or new.lower() == old.lower():
+        return False
+    if not re.search(r"(?<![^\W\d_])%s(?![^\W\d_])" % re.escape(new.lower()), old.lower()):   # not inside a word
+        return False
+    try:
+        return any(t.pos_ in ("NOUN", "PROPN", "NUM", "X") or _protected(t) for t in _nlp()(new))
+    except Exception:
+        return True
 
 
 def clean_name(name: str, sentence: str = "") -> str:
