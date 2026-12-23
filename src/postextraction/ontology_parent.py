@@ -28,7 +28,7 @@ def _pick_parent(name: str, entity_type: str, context: str) -> dict:
     for c in en._ols4_candidates(name, [], rows=15):
         label_words = set(en.tokens(c[1])) | {t for s in (c[3] or "").split("; ") for t in en.tokens(s)}
         if words & label_words and c[1].lower() != name.lower() and not en._kind_doubt(entity_type, c[0]) \
-                and not en._kind_conflict(entity_type, c[0]):
+                and not en._kind_conflict(entity_type, c[0]) and en._ontology_rank(c[2]) < len(en._ONTOLOGY_RANK):
             cands.append(c)
     cands = sorted(cands, key=lambda c: en._ontology_rank(c[2]))[:8]
     if not cands:
