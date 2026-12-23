@@ -176,6 +176,20 @@ def _forms(cid: str) -> list:
     return [cid, m, m.lower()]
 
 
+_NODE_LIST = re.compile(r"((?:const|var|let)\s+\w*NODES\w*\s*=\s*)(\[.*?\]);\s*\n", re.S)
+
+
+def _one_per_id(m) -> str:
+    """A page's node list with each id once (the first kept)."""
+    try:
+        nodes = json.loads(m.group(2))
+    except ValueError:
+        return m.group(0)
+    seen = set()
+    keep = [n for n in nodes if not (n.get("id") in seen or seen.add(n.get("id")))]
+    return m.group(0) if len(keep) == len(nodes) else m.group(1) + json.dumps(keep, ensure_ascii=False) + ";\n"
+
+
 def _rewrite_files(root: str, plan_: dict) -> int:
     pats = []
     for old, r in plan_.items():
@@ -192,6 +206,8 @@ def _rewrite_files(root: str, plan_: dict) -> int:
         new = text
         for pat, rep in pats:
             new = pat.sub(rep, new)
+        if new != text and p.endswith(".html"):
+            new = _NODE_LIST.sub(_one_per_id, new)       # two merged nodes would share an id: the graph won't draw
         if new != text:
             open(p, "w", encoding="utf-8").write(new)
             changed += 1

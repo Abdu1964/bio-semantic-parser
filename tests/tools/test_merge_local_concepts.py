@@ -37,3 +37,10 @@ def test_same_name_needs_llm_same(tmp_path, monkeypatch):
     assert M.plan([db]) == {}
     monkeypatch.setattr(M.ca, "_verify", lambda a, b: {"relation": "SAME"})
     assert M.plan([db])["LOCAL:p/x"]["id"] == "CL:0000160"
+
+
+def test_merged_page_keeps_one_node_per_id(tmp_path):
+    page = tmp_path / "graph.html"
+    page.write_text('const NODES_DATA = [{"id": "LOCAL:p/a"}, {"id": "LOCAL:p/b"}];\nconst X = 1;\n')
+    M._rewrite_files(str(tmp_path), {"LOCAL:p/a": {"id": "LOCAL:p/b"}})
+    assert page.read_text().count('"LOCAL:p/b"') == 1
