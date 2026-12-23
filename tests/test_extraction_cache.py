@@ -31,3 +31,9 @@ def test_cut_off_answer_is_not_kept(monkeypatch):
     monkeypatch.setattr(E, "_client", lambda url="": client)
     E._completion([{"role": "user", "content": "y"}])
     assert E._kept([{"role": "user", "content": "y"}]) is None
+
+
+def test_prompt_differs_only_in_its_last_part():
+    import os
+    a, b = E._system_prompt(frozenset()), E._system_prompt(frozenset({next(iter(E.TAXONOMY)).value}))
+    assert a != b and len(os.path.commonprefix([a, b])) >= a.index("RELATION TYPES")
