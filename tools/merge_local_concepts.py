@@ -58,50 +58,69 @@ def _local_concepts(dbs: list) -> dict:
     return out
 
 
+def _syns(v) -> set:
+    return {s.strip() for s in (v.split(";") if isinstance(v, str) else v or []) if s.strip()}
+
+
+def _fits(c: dict, cid: str) -> bool:
+    """The ID is the kind of thing the local concept's type names."""
+    return not (en._kind_conflict(c["type"], cid) or en._kind_doubt(c["type"], cid))
+
+
+def _same(pairs: list, concepts: dict) -> list:
+    """LLM verdict SAME for each (a, b), with both definitions and the paper's sentences."""
+    from concurrent.futures import ThreadPoolExecutor
+    need = sorted({b for _, b in pairs if not concepts[b].get("definition")})
+    with ThreadPoolExecutor(8) as ex:
+        for cid, (xrefs, definition) in zip(need, ex.map(ca._lookup, need)):
+            concepts[cid]["xrefs"], concepts[cid]["definition"] = xrefs, definition
+    with ThreadPoolExecutor(8) as ex:
+        return [v.get("relation") == "SAME" for v in ex.map(lambda p: ca._verify(concepts[p[0]], concepts[p[1]]), pairs)]
+
+
 def plan(dbs: list) -> dict:
-    """LOCAL id → {fields of the concept it joins, how, to_name}."""
+    """LOCAL id → {fields of the concept it joins, how, to_name}. Every merge is confirmed SAME by the LLM."""
+    from concurrent.futures import ThreadPoolExecutor
     local = _local_concepts(dbs)
-    kg = {cid: c for cid, c in aa._kg_concepts().items() if not ca.is_local(cid)}
+    kg = {}
+    for cid, c in aa._kg_concepts().items():
+        if not ca.is_local(cid):     # the node's own names only: names papers attached to it can be wrong
+            kg[cid] = {**c, "names": {c["label"]} | _syns(c["rec"].get("synonyms")), "evidence": []}
     print(f"local concepts {len(local)}, KG concepts with real IDs {len(kg)}", flush=True)
+    concepts = {**kg, **local}
     result = {}
 
     def take(a, b, how):
         rec = {**kg[b]["rec"], "id": b}
         result[a] = {**{f: rec.get(f) or "" for f in _FIELDS}, "how": how, "to_name": kg[b]["label"]}
 
-    # 1. Same name (or a name the KG node is known by), same kind
+    def confirm(found: list):
+        found = [(a, b, how) for a, b, how in found if a not in result]
+        for (a, b, how), ok in zip(found, _same([(a, b) for a, b, _ in found], concepts)):
+            if ok and a not in result:
+                take(a, b, how)
+
+    ok = lambda a, b: not ca._blocked(local[a], kg[b]) and _fits(local[a], b)
+    # 1. Same name as the node's label or database synonym, same kind
     by_key = {}
     for b, c in kg.items():
         for n in c["names"]:
             by_key.setdefault((term_key(n), c["fam"]), b)
+    found = []
     for a, c in local.items():
-        for n in c["names"]:
-            b = by_key.get((term_key(n), c["fam"]))
-            if b and not ca._blocked(c, kg[b]):
-                take(a, b, "same name in the KG")
-                break
-    # 2. Database synonym, then meaning (SapBERT candidates confirmed by the LLM)
+        b = next((by_key[k] for k in ((term_key(n), c["fam"]) for n in c["names"]) if k in by_key), None)
+        if b and ok(a, b):
+            found.append((a, b, "same name in the KG"))
+    confirm(found)
+    # 2. Database synonym, then meaning (SapBERT candidates)
     todo = [a for a in local if a not in result]
-    concepts = {**kg, **{a: local[a] for a in todo}}
-    for a in todo:
-        for b, c in kg.items():
-            if c["fam"] == local[a]["fam"] and not ca._blocked(local[a], c) and aa._synonym_says_same(local[a], c):
-                take(a, b, "database synonym")
-                break
-    todo = [a for a in todo if a not in result]
-    cands = [(s, a, b) for s, a, b in ca._semantic_candidates(concepts, left=todo, right=list(kg))
-             if not ca._blocked(concepts[a], concepts[b])]
-    from concurrent.futures import ThreadPoolExecutor
-    need = sorted({b for _, _, b in cands})
-    with ThreadPoolExecutor(8) as ex:                    # definitions and cross-references for the LLM check
-        for cid, (xrefs, definition) in zip(need, ex.map(ca._lookup, need)):
-            concepts[cid]["xrefs"], concepts[cid]["definition"] = xrefs, definition
-    with ThreadPoolExecutor(8) as ex:
-        verdicts = list(ex.map(lambda p: ca._verify(concepts[p[1]], concepts[p[2]]), cands))
-    for (s, a, b), v in zip(cands, verdicts):
-        if v.get("relation") == "SAME" and a not in result:
-            take(a, b, f"same meaning (LLM, {s:.2f})")
-    # 3. An ontology term the LLM confirms as the same concept
+    syn = ((a, next((b for b, c in kg.items() if c["fam"] == local[a]["fam"] and ok(a, b)
+                     and aa._synonym_says_same(local[a], c)), None)) for a in todo)
+    confirm([(a, b, "database synonym") for a, b in syn if b])
+    todo = [a for a in local if a not in result]
+    confirm([(a, b, f"same meaning (LLM, {s:.2f})")
+             for s, a, b in ca._semantic_candidates(concepts, left=todo, right=list(kg)) if ok(a, b)])
+    # 3. A term of a preferred ontology, of the right kind, confirmed SAME
     todo = [a for a in local if a not in result]
 
     def onto(a):
@@ -111,13 +130,22 @@ def plan(dbs: list) -> dict:
         except Exception:
             return a, None
 
+    hits = {}
     with ThreadPoolExecutor(8) as ex:
         for a, hit in ex.map(onto, todo):
-            if hit and en._resolved(hit.get("canonical_id", "")):
-                result[a] = {"id": hit["canonical_id"], "canonical_name": hit.get("canonical_name", ""),
-                             "id_source": hit.get("id_source", ""), "source_url": hit.get("source_url", ""),
-                             "synonyms": hit.get("synonyms", ""), "how": "ontology term (LLM)",
-                             "to_name": hit.get("canonical_name", "")}
+            cid = (hit or {}).get("canonical_id", "")
+            if (cid and en._resolved(cid) and _fits(local[a], cid)
+                    and en._ontology_rank(en._ontology_prefix_of(cid)) < len(en._ONTOLOGY_RANK)):
+                hits[a] = hit
+                concepts.setdefault(cid, {"id": cid, "label": hit.get("canonical_name", ""), "evidence": [],
+                                          "names": {hit.get("canonical_name", "")} | _syns(hit.get("synonyms")),
+                                          "definition": ""})
+    for (a, hit), same in zip(hits.items(), _same([(a, h["canonical_id"]) for a, h in hits.items()], concepts)):
+        if same:
+            result[a] = {"id": hit["canonical_id"], "canonical_name": hit.get("canonical_name", ""),
+                         "id_source": hit.get("id_source", ""), "source_url": hit.get("source_url", ""),
+                         "synonyms": hit.get("synonyms", ""), "how": "ontology term (LLM)",
+                         "to_name": hit.get("canonical_name", "")}
     # 4. Same-meaning local concepts of different papers share one local ID
     todo = [a for a in local if a not in result]
     sub = {a: local[a] for a in todo}
