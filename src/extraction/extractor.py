@@ -147,13 +147,12 @@ def _entity_taxonomy_block() -> str:
 
 # ── Full system prompt ────────────────────────────────────────────────────────
 # Shape the LLM's strategy before it starts —
-# how to think about the task, not just what to put in each field.
+# how to think about the task, not just what to put in each field. Fixed text first, so a server's
+# prefix cache serves it for every chunk and pass.
 def _system_prompt(hidden: frozenset = frozenset()) -> str:
     return (
         "You are a biomedical relation extraction expert.\n"
         "Extract biological relations from text and return ONLY valid JSON.\n\n"
-        + _taxonomy_block(hidden)
-        + "\n"
         + _entity_taxonomy_block()
         + f"\nVALID relation values: {_RELATION_VALUES}\n"
         + f"VALID entity type values: {_ENTITY_VALUES}\n\n"
@@ -243,7 +242,8 @@ def _system_prompt(hidden: frozenset = frozenset()) -> str:
         "21. Classify a finding by what was measured, then choose the relation whose definition fits it: an "
         "   enrichment or over-representation is a statistical association, not a change in expression "
         "   (evidence=predicted); something found in a tissue or place is a part–whole relation; a variant that "
-        "   disrupts or creates a binding site acts on that factor, with the effect in condition.\n"
+        "   disrupts or creates a binding site acts on that factor, with the effect in condition.\n\n"
+        + _taxonomy_block(hidden)     # last: the part that differs by chunk, so servers reuse the rest
     )
 
 
