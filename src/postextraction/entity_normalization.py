@@ -2766,6 +2766,26 @@ def _sentence_organism(chunk_text: str, subject: str, obj: str, mentions=()) -> 
     return normalize_species(found.pop()) if len(found) == 1 else ""
 
 
+_SYMBOL_TOKEN = re.compile(r"(?<![\w-])([A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*)")
+
+
+def _gene_behind(name: str, entity_type: str, species: str, context: str) -> Optional[tuple]:
+    """(symbol, normalized gene) for a gene written with a mutant or allele qualifier ('age-1 mutants',
+    'daf-2-(e1370)', 'age-1(hx546)'): the first symbol with a digit that is not the whole name, looked up as
+    a GENE in the fact's organism. None when the type is not a gene or variant, no organism is stated, or
+    the symbol is no gene."""
+    if _TYPE_FAMILY.get(entity_type) not in ("gene", "variant") or not _local_taxon(normalize_species(species) or "-"):
+        return None
+    for sym in (t.rstrip("-") for t in _SYMBOL_TOKEN.findall(name or "")):
+        if sym != name.strip() and any(c.isdigit() for c in sym) and any(c.isalpha() for c in sym):
+            norm = normalize_entity(sym, "GENE", species=species, context=context)
+            cid = norm.get("canonical_id", "")
+            if not norm.get("needs_review") and _resolved(cid) and not _kind_conflict("GENE", cid):
+                return sym, norm
+            return None                                  # only the first symbol: a later one is another thing
+    return None
+
+
 def normalize_batch(records: list, chunk: dict) -> list:
     """Normalize a list of records against a single chunk."""
     return [normalize_record(r, chunk) for r in records]
@@ -2814,6 +2834,19 @@ def normalize_record(record: dict, annotated_chunk: dict) -> dict:
         species=species,
         context=object_evidence,
     )
+
+    for side in ("subject", "object"):                  # 'age-1 mutant' typed as a genotype: the gene age-1
+        norm = subj_norm if side == "subject" else obj_norm
+        if norm["needs_review"]:
+            name = subject_name if side == "subject" else object_name
+            hit = _gene_behind(name, subject_type if side == "subject" else object_type, species,
+                               subject_evidence if side == "subject" else object_evidence)
+            if hit:
+                spans[side] = (hit[0], spans[side][1] or name)
+                if side == "subject":
+                    subject_name, subj_norm, subject_type = hit[0], hit[1], "GENE"
+                else:
+                    object_name, obj_norm, object_type = hit[0], hit[1], "GENE"
 
     subject_type = _correct_other_type(
         subject_type, subj_norm["id_source"], subj_norm.get("ontology_prefix", ""),
