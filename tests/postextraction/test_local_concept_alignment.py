@@ -48,3 +48,22 @@ def test_local_concepts_may_merge_but_two_terms_of_one_ontology_may_not():
     g1 = {"id": "GO:1", "fam": "concept", "prefix": "go", "names": {"x"}, "label": "x"}
     assert ca._blocked(g1, {**g1, "id": "GO:2"})
     assert ca.rank("LOCAL:a/x") > ca.rank("GO:1") and ca._lookup("LOCAL:a/x") == (set(), "")
+
+
+def test_doubtful_same_must_hold_swapped(monkeypatch):
+    c = lambda i, label: {"id": i, "label": label, "names": {label}, "evidence": ["s"], "definition": "", "type": "GENE"}
+    answers = iter([{"relation": "SAME", "reason": ""}, {"relation": "NARROWER", "reason": "member"}])
+    monkeypatch.setattr(ca, "_ask", lambda a, b: next(answers))
+    ca._verdict_cache.clear()
+    assert ca._verify(c("LOCAL:p/nr1h", "Nr1h"), c("U:1", "Nr1h3"))["relation"] == "DIFFERENT"
+    calls = []
+    monkeypatch.setattr(ca, "_ask", lambda a, b: calls.append(1) or {"relation": "SAME", "reason": ""})
+    assert ca._verify(c("LOCAL:p/t", "telomere attrition"), c("M:1", "telomere shortening"))["relation"] == "SAME"
+    assert len(calls) == 1                     # shared word, not short: one check is enough
+
+
+def test_local_without_shared_word_is_not_merged(monkeypatch):
+    c = lambda i, label: {"id": i, "label": label, "names": {label}, "evidence": ["s"], "definition": ""}
+    monkeypatch.setattr(ca, "_ask", lambda a, b: {"relation": "SAME", "reason": ""})
+    ca._verdict_cache.clear()
+    assert ca._verify(c("LOCAL:p/progerin", "progerin"), c("M:2", "prelamin A"))["relation"] == "DIFFERENT"
