@@ -16,31 +16,13 @@ UI2.scrollTo = id => {
   document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 };
 
-// Open the verification report on one metric's own detail: formula, inputs and every item behind it
-UI2.openMetric = (key, title) => {
-  const d = UI2.output();
-  if (!d.ver_html || typeof openViewer !== 'function') return UI2.openCard('Verification');
-  const frame = document.getElementById('modal-frame');
-  frame.addEventListener('load', () => {
-    try { frame.contentWindow.showDetail?.(key); } catch (e) { /* report from another origin */ }
-  }, { once: true });
-  openViewer(fileUrl(d.ver_html), title);
-};
-
 UI2.heroTiles = () => {
   const d = UI2.output();
-  const pct = v => (v == null ? null : Math.round(v * 100));
   const tiles = [
     { label: 'Facts in the KG', value: d.neo4j_edges ?? d.metta_edges, sub: `${d.neo4j_nodes ?? d.metta_nodes ?? 0} entities`,
       color: '#00c9b1', open: () => UI2.openCard('Paper Graph') },
     { label: 'Waiting for review', value: UI2.pendingCards().length, sub: 'click to review',
       color: '#fbbf24', open: () => UI2.scrollTo('review-section') },
-    { label: 'Precision', value: pct(d.paper_precision), suffix: '%', sub: 'facts the paper states', color: '#38bdf8',
-      open: () => UI2.openMetric('precision', 'Precision — how it is calculated') },
-    { label: 'Recall', value: pct(d.paper_recall), suffix: '%', sub: 'paper findings found', color: '#818cf8',
-      open: () => UI2.openMetric('recall', 'Recall — how it is calculated') },
-    { label: 'F1', value: pct(d.paper_f1), suffix: '%', sub: 'balance of both', color: '#c084fc',
-      open: () => UI2.openMetric('f1', 'F1 — how it is calculated') },
     { label: 'Figures', value: UI2.collectFigures().length, sub: 'read by the vision model', color: '#a855f7',
       open: () => UI2.scrollTo('ui2-figs') },
   ];

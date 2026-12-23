@@ -885,15 +885,6 @@ function renderOutput(d) {
     });
   }
 
-  // Card: Inline verification summary
-  cards.push({
-    icon:'≡', label:'Inline Summary',
-    meta:`${d.verified||0}/${d.total||0} triples`,
-    badge:'Verify', badgeCls:'oc-verify',
-    src: null, title:'Inline Verification',
-    inline: true,
-  });
-
   // Card: Manage Triples (inline editor for staging DB)
   if (d.staging_db) {
     cards.push({
