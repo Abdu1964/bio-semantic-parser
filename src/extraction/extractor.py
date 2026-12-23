@@ -17,7 +17,8 @@ from src.schema.pydantic_model import BiologicalRelation, ExtractionResult
 from src.sentences import split_sentences
 from src.schema.biolink_generated import INVERSE_TO_CANONICAL, REPLACED_BY
 from src.schema.biolink_scope import NOT_PROMPTED
-from src.llm_client import llm_slot
+from src.llm_client import llm_slot, _cache, _cache_key, _count
+import types
 
 logger = logging.getLogger(__name__)
 
@@ -326,11 +327,31 @@ _CONTEXT_ERROR = re.compile(r"maximum context length is (\d+).*?(?:prompt contai
 _MIN_ANSWER = 1024             # less room than this: the chunk is read in smaller parts instead
 
 
+def _key(messages: list):
+    return _cache_key({"model": _MODEL, "messages": messages, "temperature": _TEMPERATURE,
+                       "max_tokens": _OUT_RESERVE, "response_format": {"type": "json_object"}})
+
+
+def _kept(messages: list):
+    """The kept answer to this request, shaped like a completion; None when there is none."""
+    key = _key(messages)
+    answer = _cache(key) if key else None
+    if answer is None:
+        return None
+    _count(cached=1)
+    return types.SimpleNamespace(choices=[types.SimpleNamespace(message=types.SimpleNamespace(content=answer))])
+
+
 def _completion(messages: list, url: str = ""):
-    """Chat completion with _OUT_RESERVE tokens for the answer, or what the context window leaves after the prompt."""
+    """Chat completion with _OUT_RESERVE tokens for the answer, or what the context window leaves after the prompt.
+    A complete answer is kept for the same request later."""
     def create(max_tokens):
-        return _client(url).chat.completions.create(model=_MODEL, messages=messages, temperature=_TEMPERATURE,
+        r = _client(url).chat.completions.create(model=_MODEL, messages=messages, temperature=_TEMPERATURE,
                                                  max_tokens=max_tokens, response_format={"type": "json_object"})
+        key = _key(messages)
+        if key and r.choices and r.choices[0].message.content and r.choices[0].finish_reason == "stop":
+            _cache(key, r.choices[0].message.content)
+        return r
     max_tokens = _OUT_RESERVE
     while True:
         try:
@@ -456,8 +477,10 @@ def _second_pass(user: str, name: str, chunk: dict = None) -> list:
     messages = [{"role": "system", "content": _get_system_prompt(chunk)}, {"role": "user", "content": user}]
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     try:
-        with llm_slot() as url:
-            response = pool.submit(_completion, messages, url).result(timeout=_WALL_TIMEOUT)
+        response = _kept(messages)
+        if response is None:
+            with llm_slot() as url:
+                response = pool.submit(_completion, messages, url).result(timeout=_WALL_TIMEOUT)
         raw = response.choices[0].message.content or ""
         try:
             return _valid_relations(_parse_json(raw).get("relations", []))
@@ -689,8 +712,10 @@ def _extract_main(chunk: dict, _depth: int = 0) -> ExtractionResult:
             # server sends TCP keepalive bytes (unlike httpx read timeout).
             _pool   = concurrent.futures.ThreadPoolExecutor(max_workers=1)
             try:
-                with llm_slot() as url:                # shared with the negation pass and figure reads
-                    response = _pool.submit(_completion, list(messages), url).result(timeout=_WALL_TIMEOUT)
+                response = _kept(messages)
+                if response is None:
+                    with llm_slot() as url:            # shared with the negation pass and figure reads
+                        response = _pool.submit(_completion, list(messages), url).result(timeout=_WALL_TIMEOUT)
                 last_raw = response.choices[0].message.content or ""
             except concurrent.futures.TimeoutError:
                 _pool.shutdown(wait=False)
