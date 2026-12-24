@@ -20,6 +20,7 @@ class BiologicalRelation(BaseModel):
 
     # Gate field — resolved first
     extraction_viable: bool = Field(
+        default=True,
         description=(
             "Resolve this FIRST before filling any other field. "
             "True if the chunk contains at least one clear, specific biological "
