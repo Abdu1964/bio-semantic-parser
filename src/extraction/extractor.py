@@ -72,39 +72,28 @@ Required JSON output format — return ONLY this structure, nothing else:
 {
   "relations": [
     {
-      "extraction_viable": true,
       "subject_name":  "<verbatim entity text>",
       "subject_type":  "<EntityType value>",
       "relation":      "<RelationType value>",
       "object_name":   "<verbatim entity text>",
       "object_type":   "<EntityType value>",
-      "negated":       false,
       "confidence":    0.0,
       "reasoning":     "<one sentence of 12–25 words: why this relation type, quoting the supporting words>",
       "species":       "<e.g. Homo sapiens>",
       "tissue":        "<e.g. hippocampus>",
       "condition":     "<e.g. caloric restriction>",
-      "effect_size":   "<e.g. 40% reduction>",
-      "source":        "<cited — only for earlier work the paper cites>",
-      "evidence":      "<predicted — only for activity inferred by an analysis>"
+      "effect_size":   "<e.g. 40% reduction>"
     }
   ]
 }
 
-Leave out species, tissue, condition and effect_size when the text does not state them, source when it is the paper's own result, and evidence when it was measured — keep answers short.
+Leave out species, tissue, condition and effect_size when the text does not state them. Never write a key with an empty value.
+Add these keys only when they apply:
+  "negated": true          — a negative finding
+  "source": "cited"        — earlier work the paper cites
+  "evidence": "predicted"  — activity inferred by an analysis
 
-If no relation can be extracted, return:
-{
-  "relations": [
-    {
-      "extraction_viable": false,
-      "subject_name": "", "subject_type": "OTHER", "relation": null,
-      "object_name": "", "object_type": "OTHER", "negated": false,
-      "confidence": 0.0, "reasoning": "<explain why no relation found — min 50 chars>",
-      "species": "", "tissue": "", "condition": "", "effect_size": ""
-    }
-  ]
-}"""
+If no relation can be extracted, return: {"relations": []}"""
 
 
 # ── Taxonomy block ────────────────────────────────────────────────────────────
@@ -158,8 +147,7 @@ def _system_prompt(hidden: frozenset = frozenset()) -> str:
         + f"VALID entity type values: {_ENTITY_VALUES}\n\n"
         + _JSON_SCHEMA
         + "\n\nRULES:\n"
-        "1. Decide extraction_viable FIRST — true if a valid relation exists, false otherwise. "
-        "   If false, stop: leave all other fields at defaults.\n"
+        "1. Return only relations that exist in the text; when there are none, return an empty relations list.\n"
         "2. relation MUST be one of the VALID relation values above — never invent a new type. "
         "   The relation types are the formal predicates from Biolink Model, Hetionet, and OpenBioLink. "
         "   These schemas are domain-agnostic: their definitions apply equally to molecular biology, "
@@ -168,7 +156,7 @@ def _system_prompt(hidden: frozenset = frozenset()) -> str:
         "   the example is one illustrative instance, not a restriction on subject or domain. "
         "   The not_this field distinguishes between similar relation types; it does not restrict "
         "   the domain, subject type, or context in which the relation can apply. "
-        "   Only set extraction_viable=false if the formal definition genuinely does not apply "
+        "   Leave a relation out only if the formal definition genuinely does not apply "
         "   to the relation described in the text, after reading all definitions carefully.\n"
         "3. Take subject_name and object_name from the PRE-TAGGED ENTITIES list, verbatim, when the entity is "
         "   there. When a finding involves a specific biological entity the list misses, use its name exactly "
@@ -203,7 +191,7 @@ def _system_prompt(hidden: frozenset = frozenset()) -> str:
         "   category word ('gene', 'mutant', 'allele', 'transcripts', 'SNP', 'functional') or a "
         "   study-specific group label ('O lines', 'delayed-breeding populations', '156 genes', "
         "   'treated group'). Use the specific entity the text refers to (e.g. the organism, gene or "
-        "   phenotype); if there is none, set extraction_viable=false for that relation.\n"
+        "   phenotype); if there is none, leave that relation out.\n"
         "11. Negative findings are relations too. When the text reports that A did NOT change, affect, "
         "   regulate or associate with B (B was unaffected, unaltered or not elevated), extract that "
         "   relation with negated=true — even when Layer 4 flagged no negation. A claim the text reports as "
@@ -402,6 +390,8 @@ def _valid_relations(raw_relations: list) -> list:
     relations, first_error = [], None
     for r in raw_relations:
         try:
+            if isinstance(r, dict):
+                r = {"extraction_viable": True, **r}      # a returned relation is viable unless it says not
             relations.append(BiologicalRelation(**_canonical_direction(r)))
         except (ValidationError, TypeError) as e:
             first_error = first_error or e
