@@ -99,6 +99,10 @@ def _get_model():
         model = GLiNER.from_pretrained(model_id)
         if torch.cuda.is_available():
             model = model.to("cuda")
+        else:
+            # GLiNER runs one chunk at a time (_infer_lock), so it takes more CPU threads
+            # than the OMP cap meant for the models that run side by side. Process-wide.
+            torch.set_num_threads(max(1, int(os.getenv("GLINER_THREADS", "16"))))
         _model    = model
         _model_id = model_id
     return _model
