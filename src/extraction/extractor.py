@@ -390,8 +390,6 @@ def _valid_relations(raw_relations: list) -> list:
     relations, first_error = [], None
     for r in raw_relations:
         try:
-            if isinstance(r, dict):
-                r = {"extraction_viable": True, **r}      # a returned relation is viable unless it says not
             relations.append(BiologicalRelation(**_canonical_direction(r)))
         except (ValidationError, TypeError) as e:
             first_error = first_error or e

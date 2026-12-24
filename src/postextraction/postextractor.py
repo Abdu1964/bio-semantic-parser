@@ -578,10 +578,10 @@ def process(
             from src.extraction.extractor import _get_system_prompt, _parse_json, _client, _RELATION_VALUES, _ENTITY_VALUES
             from src.schema.pydantic_model import BiologicalRelation as _BR
 
-            for list_idx, rec in rejects:
+            def _fix(list_idx, rec):
                 chunk_text = rec.get("_chunk_text", "")
                 if not chunk_text:
-                    continue
+                    return
                 current = rec
                 for attempt in range(1, _MAX_FIX_RETRIES + 1):
                     reason     = current.get("validation_reasoning", "")[:300]
@@ -637,6 +637,10 @@ def process(
                     except Exception as exc:
                         log(f"    Fix attempt {attempt} failed: {exc}")
                         break
+
+            import concurrent.futures as _cf
+            with _cf.ThreadPoolExecutor(max_workers=min(len(rejects), _BATCH_WORKERS)) as _pool:
+                list(_pool.map(lambda x: _fix(*x), rejects))   # records are independent
 
         # ── Second opinion on REVIEW/SKIPPED ──
         n_second = sum(1 for r in validated if r.get("validation_verdict") in ("REVIEW", "SKIPPED")
