@@ -1,5 +1,6 @@
 """Layer 8 — verifies generated CSV/MeTTa output against the original paper text."""
 import csv
+from functools import lru_cache
 from pathlib import Path
 
 from src.sentences import split_sentences
@@ -8,9 +9,10 @@ from src.sentences import split_sentences
 _DELIMITER = "|"
 
 
-def _sentences(text: str) -> list:
-    """Non-empty sentences of text."""
-    return [s.strip() for s in split_sentences(text) if s.strip()]
+@lru_cache(maxsize=8)
+def _sentences(text: str) -> tuple:
+    """Non-empty sentences of text; a paper is split once for all its facts."""
+    return tuple(s.strip() for s in split_sentences(text) if s.strip())
 
 
 def _find_supporting_sentence(
