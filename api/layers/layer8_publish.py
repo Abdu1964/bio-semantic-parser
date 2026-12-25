@@ -3,6 +3,15 @@ import os
 from pathlib import Path
 from api.pipeline_utils import _emit, _log, _pre, _post, _ckpt, _rtext, _count_run_edges
 from src.postextraction import staging
+import sys as _sys8
+import time as _t8
+
+
+def _took(step: str, t0: float) -> float:
+    """One timing line per Layer 8 step in the container log; returns the new start time."""
+    _sys8.stderr.write(f"[Layer 8] {step}: {_t8.time() - t0:.0f}s\n")
+    _sys8.stderr.flush()
+    return _t8.time()
 
 
 def run_layer8(emit, doc_id, _safe_id, processed, tagged_chunks, staging_db,
@@ -34,10 +43,12 @@ def run_layer8(emit, doc_id, _safe_id, processed, tagged_chunks, staging_db,
             except Exception:
                 pass
 
+        _t = _t8.time()
         pub     = pub_process(processed, verbose=False, text_by_doc=text_by_doc,
                               formats=output_format, paper_name=title, doc_id=doc_id,
                               species=species, entity_id=source_entity)
         staging.use("")
+        _t = _took("write and check facts", _t)
         run_dir = Path(pub.get("run_dir", ""))
 
         # Tag source entity (e.g. FBgn0000022) on run metadata if provided
@@ -103,6 +114,7 @@ def run_layer8(emit, doc_id, _safe_id, processed, tagged_chunks, staging_db,
             if _body:
                 emit({"layer": 8, "status": "log", "message": _body.group(1), "data": {"kind": "html"}})
 
+        _t = _t8.time()
         _rtext(emit, 8, "[bold magenta]  DEEP VERIFICATION  [/bold magenta]")
         _rtext(emit, 8,
                "  Verifies every triple against the source paper text — PMC/PubMed papers\n"
@@ -130,6 +142,7 @@ def run_layer8(emit, doc_id, _safe_id, processed, tagged_chunks, staging_db,
         except Exception as ev2:
             _log(emit, 8, f"  verification report skipped: {ev2}", "warn")
         _ckpt(doc_id, 8)
+        _t = _took("deep verification and eval", _t)
 
         if deep_vdata:
             from rich.console import Console as _Con2
@@ -198,6 +211,7 @@ def run_layer8(emit, doc_id, _safe_id, processed, tagged_chunks, staging_db,
             except Exception:
                 pass
 
+        _t = _took("graph page", _t)
         pln_graph_html = None   # None avoids Path("").exists() == True (resolves to ".")
         _pln_result    = {"stv_all": [], "derived": [], "contradictions": [], "revised": 0}
         if os.getenv("ENABLE_PLN", "false").lower() == "true":
